@@ -1,78 +1,7 @@
 <?php
-
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-// ============================================
-// DETECT AVAILABLE SOURCE TABLES
-// ============================================
-$hasLogSingular = false;
-$hasLogPlural   = false;
-
-try {
-    $tables = $pdo->query("
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = 'public'
-          AND table_name IN ('activity_log', 'activity_logs')
-    ")->fetchAll(PDO::FETCH_COLUMN);
-
-    $hasLogSingular = in_array('activity_log',  $tables, true);
-    $hasLogPlural   = in_array('activity_logs', $tables, true);
-} catch (PDOException $e) {
-    error_log('Table detect error: ' . $e->getMessage());
-}
-
-// ============================================
-// BUILD UNION query that works with BOTH schemas
-// ============================================
-$buildUnionQuery = function () use ($hasLogSingular, $hasLogPlural) {
-    $queries = [];
-
-    if ($hasLogPlural) {
-        $queries[] = "
-            SELECT
-                id,
-                user_id,
-                user_name,
-                action,
-                description AS description,
-                ip_address,
-                user_agent,
-                created_at,
-                'activity_logs' AS source_table
-            FROM activity_logs
-        ";
-    }
-
-    if ($hasLogSingular) {
-        $queries[] = "
-            SELECT
-                id,
-                user_id,
-                user_name,
-                action,
-                details AS description,
-                ip_address,
-                user_agent,
-                created_at,
-                'activity_log' AS source_table
-            FROM activity_log
-        ";
-    }
-
-    if (empty($queries)) {
-        return null;
-    }
-
-    return '(' . implode("\nUNION ALL\n", $queries) . ') AS combined_logs';
-};
-
-$unionSql = $buildUnionQuery();
-
-// ============================================
-// FILTER STATE
-// ============================================
 $filterAction = trim($_GET['filter_action'] ?? '');
 $filterUser   = trim($_GET['filter_user']   ?? '');
 $filterFrom   = trim($_GET['filter_from']   ?? '');
@@ -81,54 +10,52 @@ $filterSource = trim($_GET['filter_source'] ?? '');
 
 $page    = isset($_GET['page']) ? max(1, intval($_GET['page'])) : 1;
 $perPage = 20;
+$offset  = ($page - 1) * $perPage;
 
-function buildActivityFilter($filterAction, $filterUser, $filterFrom, $filterTo, $filterSource) {
-    $where  = [];
-    $params = [];
+function buildActivityFilter($filterAction, $filterUser, $filterFrom, $filterTo) {
+    $and = [];
 
     if ($filterAction !== '') {
-        $where[]  = "action = ?";
-        $params[] = $filterAction;
+        $and[] = ['action' => $filterAction];
     }
     if ($filterUser !== '') {
-        $where[]  = "user_name ILIKE ?";
-        $params[] = '%' . $filterUser . '%';
+        $and[] = ['user_name' => new MongoDB\BSON\Regex(preg_quote($filterUser, '/'), 'i')];
     }
     if ($filterFrom !== '') {
-        $where[]  = "created_at >= ?";
-        $params[] = $filterFrom . ' 00:00:00';
+        $from = strtotime($filterFrom . ' 00:00:00');
+        if ($from !== false) {
+            $and[] = ['created_at' => ['$gte' => new MongoDB\BSON\UTCDateTime($from * 1000)]];
+        }
     }
     if ($filterTo !== '') {
-        $where[]  = "created_at <= ?";
-        $params[] = $filterTo . ' 23:59:59';
-    }
-    if ($filterSource !== '' && in_array($filterSource, ['activity_log', 'activity_logs'], true)) {
-        $where[]  = "source_table = ?";
-        $params[] = $filterSource;
+        $to = strtotime($filterTo . ' 23:59:59');
+        if ($to !== false) {
+            $and[] = ['created_at' => ['$lte' => new MongoDB\BSON\UTCDateTime($to * 1000)]];
+        }
     }
 
-    $sql = !empty($where) ? ' WHERE ' . implode(' AND ', $where) : '';
-    return [$sql, $params];
+    return empty($and) ? [] : ['$and' => $and];
 }
 
-// ============================================
-// CSV EXPORT
-// ============================================
+$filter = buildActivityFilter($filterAction, $filterUser, $filterFrom, $filterTo);
+
+function formatLogDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) {
+        return $ts->toDateTime()->format('M d, Y H:i');
+    }
+    if ($ts) {
+        $s = (string)$ts;
+        $t = strtotime($s);
+        return $t ? date('M d, Y H:i', $t) : $s;
+    }
+    return '—';
+}
+
+$logsColl = $db->selectCollection('activity_logs');
+
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     try {
-        if (!$unionSql) {
-            throw new Exception('No log tables available');
-        }
-
-        list($whereSql, $params) = buildActivityFilter(
-            $filterAction, $filterUser, $filterFrom, $filterTo, $filterSource
-        );
-
-        $sql = "SELECT * FROM {$unionSql}{$whereSql} ORDER BY created_at DESC";
-
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $cursor = $logsColl->find($filter, ['sort' => ['created_at' => -1]]);
 
         $filename = 'activity_logs_' . date('Ymd_His') . '.csv';
 
@@ -137,82 +64,69 @@ if (isset($_GET['export']) && $_GET['export'] === 'csv') {
 
         $out = fopen('php://output', 'w');
         fwrite($out, "\xEF\xBB\xBF");
-        fputcsv($out, ['ID', 'User ID', 'User', 'Action', 'Description', 'IP Address', 'User Agent', 'Date', 'Source']);
-        foreach ($rows as $r) {
+        fputcsv($out, ['ID', 'User ID', 'User', 'Action', 'Description', 'IP Address', 'User Agent', 'Date']);
+        foreach ($cursor as $r) {
             fputcsv($out, [
-                $r['id'] ?? '',
+                (string)$r['_id'],
                 $r['user_id'] ?? '',
                 $r['user_name'] ?? 'System',
                 $r['action'] ?? '',
                 $r['description'] ?? '',
                 $r['ip_address'] ?? '',
                 $r['user_agent'] ?? '',
-                $r['created_at'] ?? '',
-                $r['source_table'] ?? '',
+                formatLogDate($r['created_at'] ?? null),
             ]);
         }
         fclose($out);
         exit;
-    } catch (PDOException $e) {
-        error_log('Activity logs CSV export error: ' . $e->getMessage());
     } catch (Exception $e) {
-        error_log('Activity logs CSV export: ' . $e->getMessage());
+        error_log('Activity logs CSV export error: ' . $e->getMessage());
     }
 }
 
-// ============================================
-// PAGINATED FETCH
-// ============================================
-list($whereSql, $params) = buildActivityFilter(
-    $filterAction, $filterUser, $filterFrom, $filterTo, $filterSource
-);
-
-$offset = ($page - 1) * $perPage;
-$logs = [];
-$total = 0;
+$logs       = [];
+$total      = 0;
 $totalPages = 1;
 
-if ($unionSql) {
-    try {
-        $countStmt = $pdo->prepare("SELECT COUNT(*) FROM {$unionSql}{$whereSql}");
-        $countStmt->execute($params);
-        $total = (int)$countStmt->fetchColumn();
-        $totalPages = max(1, (int)ceil($total / $perPage));
+try {
+    $total = $logsColl->countDocuments($filter);
+    $totalPages = max(1, (int)ceil($total / $perPage));
 
-        $listSql = "SELECT * FROM {$unionSql}{$whereSql}
-                    ORDER BY created_at DESC
-                    LIMIT ? OFFSET ?";
-
-        $listStmt = $pdo->prepare($listSql);
-        $listStmt->execute(array_merge($params, [$perPage, $offset]));
-        $logs = $listStmt->fetchAll(PDO::FETCH_ASSOC);
-
-    } catch (PDOException $e) {
-        error_log('Activity logs fetch error: ' . $e->getMessage());
+    if ($page > $totalPages) {
+        $page   = $totalPages;
+        $offset = ($page - 1) * $perPage;
     }
+
+    $cursor = $logsColl->find($filter, [
+        'sort'  => ['created_at' => -1],
+        'skip'  => $offset,
+        'limit' => $perPage,
+    ]);
+
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $logs[] = $arr;
+    }
+} catch (Exception $e) {
+    error_log('Activity logs fetch error: ' . $e->getMessage());
 }
 
-// ============================================
-// PRINT-ALL
-// ============================================
 $printLogs = [];
-if ($unionSql) {
-    try {
-        $printSql = "SELECT * FROM {$unionSql}{$whereSql} ORDER BY created_at DESC";
-        $printStmt = $pdo->prepare($printSql);
-        $printStmt->execute($params);
-        $printLogs = $printStmt->fetchAll(PDO::FETCH_ASSOC);
-    } catch (PDOException $e) {
-        error_log('Activity logs print fetch error: ' . $e->getMessage());
-        $printLogs = $logs;
+try {
+    $cursor = $logsColl->find($filter, ['sort' => ['created_at' => -1]]);
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $printLogs[] = $arr;
     }
+} catch (Exception $e) {
+    error_log('Activity logs print fetch error: ' . $e->getMessage());
+    $printLogs = $logs;
 }
 
-// ============================================
-// CLEAR OLD LOGS 
-// ============================================
-$message = '';
-$messageType = '';
+$message      = '';
+$messageType  = '';
 $clearDetails = [];
 
 if (isset($_GET['clear']) && $_GET['clear'] === 'true') {
@@ -222,103 +136,51 @@ if (isset($_GET['clear']) && $_GET['clear'] === 'true') {
         $message = 'Please enter a valid number of days (0 or greater).';
         $messageType = 'error';
     } else {
-        $tableExists = function ($pdo, $tbl) {
-            try {
-                $stmt = $pdo->prepare("
-                    SELECT 1
-                    FROM information_schema.tables
-                    WHERE table_schema = 'public' AND table_name = ?
-                    LIMIT 1
-                ");
-                $stmt->execute([$tbl]);
-                return (bool)$stmt->fetchColumn();
-            } catch (PDOException $e) {
-                error_log("tableExists({$tbl}) error: " . $e->getMessage());
-                return false;
-            }
-        };
+        try {
+            $cutoff = new MongoDB\BSON\UTCDateTime((time() - ($days * 86400)) * 1000);
 
-        $totalDeleted = 0;
-        $tablesToClear = ['activity_logs', 'activity_log']; 
+            $totalInTable = $logsColl->countDocuments();
+            $toDelete     = $logsColl->countDocuments(['created_at' => ['$lt' => $cutoff]]);
 
-        foreach ($tablesToClear as $tbl) {
-            // Skip tables that don't exist
-            if (!$tableExists($pdo, $tbl)) {
-                $clearDetails[] = "⚠ Table `{$tbl}` does not exist — skipped.";
-                continue;
-            }
+            if ($toDelete === 0) {
+                $clearDetails[] = "ℹ 0 log(s) older than {$days} day(s) (collection has {$totalInTable} total).";
+                $message     = "Nothing to delete — no logs older than {$days} day(s).";
+                $messageType = 'error';
+            } else {
+                $result     = $logsColl->deleteMany(['created_at' => ['$lt' => $cutoff]]);
+                $deleted    = $result->getDeletedCount();
+                $remaining  = $totalInTable - $deleted;
 
-            try {
-                // 1. Count how many rows will be deleted
-                $countStmt = $pdo->prepare("
-                    SELECT COUNT(*) FROM {$tbl}
-                    WHERE created_at < NOW() - make_interval(days => ?)
-                ");
-                $countStmt->execute([$days]);
-                $toDelete = (int)$countStmt->fetchColumn();
+                $dayLabel = $days === 1 ? '1 day' : "{$days} days";
+                $clearDetails[] = "✓ Deleted {$deleted} log(s), {$remaining} remaining.";
+                $message     = "Cleared {$deleted} log(s) older than {$dayLabel}.";
+                $messageType = 'success';
 
-                // 2. Also count TOTAL rows in the table (for context)
-                $totalInTable = (int)$pdo->query("SELECT COUNT(*) FROM {$tbl}")->fetchColumn();
-
-                if ($toDelete === 0) {
-                    $clearDetails[] = "ℹ `{$tbl}`: 0 row(s) older than {$days} day(s) (table has {$totalInTable} total).";
-                    continue;
+                if (function_exists('logActivity')) {
+                    logActivity(
+                        'clear_logs',
+                        "Cleared {$deleted} log(s) (older than {$dayLabel})",
+                        $_SESSION['user_id'] ?? null,
+                        $_SESSION['user_name'] ?? 'Admin'
+                    );
                 }
-
-                // 3. Actually delete
-                $delStmt = $pdo->prepare("
-                    DELETE FROM {$tbl}
-                    WHERE created_at < NOW() - make_interval(days => ?)
-                ");
-                $delStmt->execute([$days]);
-                $deleted = $delStmt->rowCount();
-                $totalDeleted += $deleted;
-
-                $remaining = $totalInTable - $deleted;
-                $clearDetails[] = "✓ `{$tbl}`: deleted {$deleted} row(s), {$remaining} remaining.";
-            } catch (PDOException $e) {
-                error_log("Clear {$tbl} error: " . $e->getMessage());
-                $clearDetails[] = "✗ `{$tbl}`: FAILED — " . htmlspecialchars($e->getMessage());
             }
-        }
-
-        if ($totalDeleted > 0) {
-            $dayLabel = $days === 1 ? '1 day' : "{$days} days";
-            $message = "Cleared {$totalDeleted} log(s) older than {$dayLabel}.";
-            $messageType = 'success';
-
-            if (function_exists('logActivity')) {
-                logActivity(
-                    'clear_logs',
-                    "Cleared {$totalDeleted} log(s) across both tables (older than {$dayLabel})",
-                    $_SESSION['user_id'] ?? null,
-                    $_SESSION['user_name'] ?? 'Admin'
-                );
-            }
-        } else {
-            $message = "Nothing to delete — no logs older than {$days} day(s) in either table.";
+        } catch (Exception $e) {
+            error_log('Clear activity logs error: ' . $e->getMessage());
+            $message     = 'Failed to clear logs: ' . $e->getMessage();
             $messageType = 'error';
         }
     }
 }
 
-// ============================================
-// DISTINCT ACTIONS 
-// ============================================
 $actionsList = [];
-if ($unionSql) {
-    try {
-        $actionsList = $pdo->query("
-            SELECT DISTINCT action FROM {$unionSql}
-            WHERE action IS NOT NULL AND action <> ''
-            ORDER BY action
-        ")->fetchAll(PDO::FETCH_COLUMN);
-    } catch (PDOException $e) {
-        error_log('Fetch distinct actions error: ' . $e->getMessage());
-    }
+try {
+    $actionsList = $logsColl->distinct('action', ['action' => ['$nin' => [null, '']]]);
+    sort($actionsList);
+} catch (Exception $e) {
+    error_log('Fetch distinct actions error: ' . $e->getMessage());
 }
 
-/** Preserve filters on URL build */
 function buildQueryString($overrides = []) {
     $params = array_merge([
         'filter_action' => $_GET['filter_action'] ?? '',
@@ -331,6 +193,8 @@ function buildQueryString($overrides = []) {
     $params = array_filter($params, function ($v) { return $v !== '' && $v !== null; });
     return '?' . http_build_query($params);
 }
+
+$hasFilters = $filterAction || $filterUser || $filterFrom || $filterTo;
 
 $page_title = 'Activity Logs';
 ?>
@@ -354,11 +218,8 @@ $page_title = 'Activity Logs';
                 <span class="badge badge-info" style="padding:8px 16px; background:#e8f5f0; color:#05573c; border-radius:20px; font-weight:600;">
                     <i class="fas fa-history"></i>
                     Total: <?php echo $total; ?> logs
-                    <?php if ($filterAction || $filterUser || $filterFrom || $filterTo || $filterSource): ?>
+                    <?php if ($hasFilters): ?>
                         <span style="color:#888;">(filtered)</span>
-                    <?php endif; ?>
-                    <?php if ($hasLogSingular && $hasLogPlural): ?>
-                        <span style="color:#888;"> · system recorded</span>
                     <?php endif; ?>
                 </span>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -393,9 +254,6 @@ $page_title = 'Activity Logs';
             <div class="admin-card">
                 <div class="card-body">
 
-                    <!-- ============================================
-                         FILTER TOOLBAR
-                         ============================================ -->
                     <form method="GET" class="logs-filter" style="padding:14px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; border-bottom:1px solid #eee;">
                         <div class="search-box" style="flex:1; min-width:220px;">
                             <i class="fas fa-search"></i>
@@ -414,14 +272,6 @@ $page_title = 'Activity Logs';
                             <?php endforeach; ?>
                         </select>
 
-                        <?php if ($hasLogSingular && $hasLogPlural): ?>
-                            <select name="filter_source" class="filter-select">
-                                <option value="">Both Tables</option>
-                                <option value="activity_logs" <?php echo $filterSource === 'activity_logs' ? 'selected' : ''; ?>>activity_logs (plural)</option>
-                                <option value="activity_log"  <?php echo $filterSource === 'activity_log'  ? 'selected' : ''; ?>>activity_log (singular)</option>
-                            </select>
-                        <?php endif; ?>
-
                         <input type="date" name="filter_from" class="filter-select"
                                value="<?php echo htmlspecialchars($filterFrom); ?>"
                                title="From date">
@@ -434,14 +284,13 @@ $page_title = 'Activity Logs';
                             <i class="fas fa-filter"></i> Apply
                         </button>
 
-                        <?php if ($filterAction || $filterUser || $filterFrom || $filterTo || $filterSource): ?>
+                        <?php if ($hasFilters): ?>
                             <a href="activity_logs.php" class="btn-sm" style="background:#f0f0f0; color:#333; text-decoration:none; padding:8px 14px; border-radius:4px; font-size:12px; font-weight:600;">
                                 <i class="fas fa-times"></i> Clear
                             </a>
                         <?php endif; ?>
                     </form>
 
-                    <!-- Local text filter on rendered rows -->
                     <div class="table-toolbar" style="padding:14px;">
                         <div class="search-box">
                             <i class="fas fa-search"></i>
@@ -460,14 +309,13 @@ $page_title = 'Activity Logs';
                                     <th>Action</th>
                                     <th>Description</th>
                                     <th>IP Address</th>
-                                    <th>Source</th>
                                     <th>Date</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <?php foreach ($logs as $log): ?>
                                     <tr>
-                                        <td>#<?php echo htmlspecialchars($log['id'] ?? ''); ?></td>
+                                        <td>#<?php echo htmlspecialchars(substr($log['id'] ?? '', -6)); ?></td>
                                         <td><?php echo htmlspecialchars($log['user_name'] ?? 'System'); ?></td>
                                         <td>
                                             <span class="badge badge-<?php echo getActivityBadge($log['action'] ?? ''); ?>">
@@ -476,25 +324,12 @@ $page_title = 'Activity Logs';
                                         </td>
                                         <td><?php echo htmlspecialchars($log['description'] ?? 'N/A'); ?></td>
                                         <td><?php echo htmlspecialchars($log['ip_address'] ?? 'N/A'); ?></td>
-                                        <td>
-                                            <?php if (($log['source_table'] ?? '') === 'activity_log'): ?>
-                                                <span class="badge badge-system" style="font-size:10px;" title="Legacy table">old</span>
-                                            <?php else: ?>
-                                                <span class="badge badge-create" style="font-size:10px;">new</span>
-                                            <?php endif; ?>
-                                        </td>
-                                        <td>
-                                            <?php
-                                                $created = $log['created_at'] ?? null;
-                                                echo $created ? date('M d, Y H:i', strtotime($created)) : '—';
-                                            ?>
-                                        </td>
+                                        <td><?php echo formatLogDate($log['created_at'] ?? null); ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>
                         </table>
 
-                        <!-- Pagination (keeps filters) -->
                         <?php if ($totalPages > 1): ?>
                             <div class="pagination no-print">
                                 <?php if ($page > 1): ?>
@@ -529,7 +364,7 @@ $page_title = 'Activity Logs';
                         <p class="text-muted text-center" style="padding: 40px 0;">
                             <i class="fas fa-inbox" style="font-size: 48px; display: block; margin-bottom: 10px; opacity: 0.5;"></i>
                             No activity logs found
-                            <?php if ($filterAction || $filterUser || $filterFrom || $filterTo || $filterSource): ?>
+                            <?php if ($hasFilters): ?>
                                 <br><small style="color:#999;">(Filters are applied — try clearing them)</small>
                             <?php endif; ?>
                         </p>
@@ -539,24 +374,20 @@ $page_title = 'Activity Logs';
         </main>
     </div>
 
-    <!-- ============================================
-         HIDDEN PRINT TABLE 
-         ============================================ -->
     <div class="print-only-table">
         <div class="print-header">
             <h1>WittyMart — Activity Logs</h1>
             <div class="print-meta">
-                <?php if ($filterAction || $filterUser || $filterFrom || $filterTo || $filterSource): ?>
+                <?php if ($hasFilters): ?>
                     <span class="print-filter">
                         Filtered:
                         <?php if ($filterAction): ?> action = <strong><?php echo htmlspecialchars($filterAction); ?></strong><?php endif; ?>
                         <?php if ($filterUser): ?> user contains <strong><?php echo htmlspecialchars($filterUser); ?></strong><?php endif; ?>
-                        <?php if ($filterSource): ?> source = <strong><?php echo htmlspecialchars($filterSource); ?></strong><?php endif; ?>
                         <?php if ($filterFrom): ?> from <strong><?php echo htmlspecialchars($filterFrom); ?></strong><?php endif; ?>
                         <?php if ($filterTo): ?> to <strong><?php echo htmlspecialchars($filterTo); ?></strong><?php endif; ?>
                     </span>
                 <?php else: ?>
-                    <span class="print-filter">All activity logs (merged)</span>
+                    <span class="print-filter">All activity logs</span>
                 <?php endif; ?>
                 <span class="print-count">Total: <strong><?php echo count($printLogs); ?></strong> log(s)</span>
                 <span class="print-date">Printed on <?php echo date('d M Y, H:i'); ?></span>
@@ -572,25 +403,18 @@ $page_title = 'Activity Logs';
                         <th style="width:100px;">Action</th>
                         <th>Description</th>
                         <th style="width:110px;">IP Address</th>
-                        <th style="width:60px;">Src</th>
                         <th style="width:130px;">Date</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php foreach ($printLogs as $log): ?>
                         <tr>
-                            <td>#<?php echo htmlspecialchars($log['id'] ?? ''); ?></td>
+                            <td>#<?php echo htmlspecialchars(substr($log['id'] ?? '', -6)); ?></td>
                             <td><?php echo htmlspecialchars($log['user_name'] ?? 'System'); ?></td>
                             <td><?php echo ucfirst(htmlspecialchars($log['action'] ?? '')); ?></td>
                             <td><?php echo htmlspecialchars($log['description'] ?? 'N/A'); ?></td>
                             <td><?php echo htmlspecialchars($log['ip_address'] ?? 'N/A'); ?></td>
-                            <td><?php echo ($log['source_table'] ?? '') === 'activity_log' ? 'old' : 'new'; ?></td>
-                            <td>
-                                <?php
-                                    $created = $log['created_at'] ?? null;
-                                    echo $created ? date('M d, Y H:i', strtotime($created)) : '—';
-                                ?>
-                            </td>
+                            <td><?php echo formatLogDate($log['created_at'] ?? null); ?></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>
@@ -630,9 +454,9 @@ $page_title = 'Activity Logs';
 
             let confirmMsg;
             if (days === 0) {
-                confirmMsg = '⚠️ This will DELETE ALL activity logs from BOTH tables. Are you sure?';
+                confirmMsg = '⚠️ This will DELETE ALL activity logs. Are you sure?';
             } else {
-                confirmMsg = `Delete all logs older than ${days} day(s) from both tables?`;
+                confirmMsg = `Delete all logs older than ${days} day(s)?`;
             }
 
             if (confirm(confirmMsg)) {
