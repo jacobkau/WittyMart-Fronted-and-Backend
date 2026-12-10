@@ -1,7 +1,4 @@
 <?php
-// ============================================
-// WITTYMART HEADER
-// ============================================
 require_once 'includes/config.php';
 
 $isLoggedIn = isset($_SESSION['user_id']);
@@ -9,15 +6,14 @@ $userName   = $_SESSION['user_name']  ?? 'User';
 $userEmail  = $_SESSION['user_email'] ?? '';
 $isAdmin    = isset($_SESSION['is_admin']) && $_SESSION['is_admin'] === true;
 
-// Cart count
 $cartCount = 0;
 if ($isLoggedIn) {
     try {
-        $stmt = $pdo->prepare("SELECT SUM(quantity) AS total FROM cart WHERE user_id = ?");
-        $stmt->execute([$_SESSION['user_id']]);
-        $result = $stmt->fetch();
-        $cartCount = intval($result['total'] ?? 0);
-    } catch (PDOException $e) {
+        $cursor = $db->selectCollection('cart')->find(['user_id' => $_SESSION['user_id']]);
+        foreach ($cursor as $c) {
+            $cartCount += (int)($c['quantity'] ?? 0);
+        }
+    } catch (Exception $e) {
         error_log('Get cart count error: ' . $e->getMessage());
         $cartCount = 0;
     }
@@ -33,9 +29,6 @@ if ($isLoggedIn) {
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
     <style>
-        /* ============================================
-           HEADER — TWO ROW LAYOUT
-           ============================================ */
         header {
             position: sticky;
             top: 0;
@@ -43,7 +36,7 @@ if ($isLoggedIn) {
             background: #fff;
             box-shadow: 0 2px 10px rgba(0,0,0,0.08);
             transition: box-shadow 0.3s ease;
-            overflow: visible; /* CRITICAL: allow dropdown to escape */
+            overflow: visible;
         }
 
         body.dark-mode header {
@@ -51,7 +44,6 @@ if ($isLoggedIn) {
             box-shadow: 0 2px 10px rgba(0,0,0,0.3);
         }
 
-        /* -------- TOP ROW (logo / search / actions) -------- */
         .header-top {
             display: flex;
             justify-content: space-between;
@@ -63,14 +55,13 @@ if ($isLoggedIn) {
             flex-wrap: wrap;
             border-bottom: 1px solid rgba(0,0,0,0.05);
             position: relative;
-            z-index: 1; /* lower than header-bottom */
+            z-index: 1;
         }
 
         body.dark-mode .header-top {
             border-bottom-color: rgba(255,255,255,0.05);
         }
 
-        /* -------- BOTTOM ROW (nav / theme / hamburger) -------- */
         .header-bottom {
             background: #f8f9fa;
             padding: 0 20px;
@@ -80,7 +71,7 @@ if ($isLoggedIn) {
             justify-content: center;
             align-items: center;
             position: relative;
-            z-index: 10; /* above header-top: prevents click-blocking */
+            z-index: 10;
         }
 
         body.dark-mode .header-bottom {
@@ -137,7 +128,6 @@ if ($isLoggedIn) {
             color: #fff !important;
         }
 
-        /* -------- LOGO -------- */
         .logo {
             display: flex;
             align-items: center;
@@ -162,9 +152,6 @@ if ($isLoggedIn) {
             color: #0a7a54;
         }
 
-        /* ============================================
-           SEARCH BAR
-           ============================================ */
         .search-wrapper {
             flex: 1;
             max-width: 500px;
@@ -246,7 +233,6 @@ if ($isLoggedIn) {
             font-size: 14px;
         }
 
-        /* Search suggestions dropdown */
         .search-suggestions {
             position: absolute;
             top: 100%;
@@ -318,9 +304,6 @@ if ($isLoggedIn) {
             background: #2a2a3e;
         }
 
-        /* ============================================
-           HEADER ACTIONS
-           ============================================ */
         .header-actions {
             display: flex;
             align-items: center;
@@ -435,8 +418,6 @@ if ($isLoggedIn) {
             padding: 5px 10px;
             border-radius: 6px;
             transition: all 0.3s ease;
-
-            /* CRITICAL FIX: always on top, always clickable */
             position: relative;
             z-index: 9999;
             pointer-events: auto;
@@ -454,9 +435,6 @@ if ($isLoggedIn) {
             background: rgba(255,255,255,0.1);
         }
 
-        /* ============================================
-           USER DROPDOWN
-           ============================================ */
         .user-dropdown {
             position: relative;
             display: inline-block;
@@ -627,9 +605,6 @@ if ($isLoggedIn) {
             color: #dc3545;
         }
 
-        /* ============================================
-           MOBILE RESPONSIVE (≤ 992px)
-           ============================================ */
         @media (max-width: 992px) {
             .search-wrapper {
                 flex: 1 1 100%;
@@ -641,18 +616,15 @@ if ($isLoggedIn) {
                 gap: 10px;
             }
 
-            /* Hide the desktop nav links */
             .header-bottom .nav-links {
                 display: none;
             }
 
-            /* Show the hamburger */
             .menu-toggle {
                 display: block;
                 margin-left: auto;
             }
 
-            /* Ensure header-bottom is clickable above header-top */
             .header-bottom {
                 min-height: 48px;
                 padding: 5px 20px;
@@ -660,9 +632,6 @@ if ($isLoggedIn) {
                 z-index: 10;
             }
 
-            /* ============================================
-               MOBILE NAV DROPDOWN PANEL
-               ============================================ */
             .header-bottom .nav-links.mobile-open {
                 display: flex !important;
                 visibility: visible !important;
@@ -714,9 +683,6 @@ if ($isLoggedIn) {
             }
         }
 
-        /* ============================================
-           TABLET / SMALL PHONES
-           ============================================ */
         @media (max-width: 768px) {
             .logo h1 {
                 font-size: 16px;
@@ -806,9 +772,6 @@ if ($isLoggedIn) {
             }
         }
 
-        /* ============================================
-           SIDEBAR STYLES (used on every page)
-           ============================================ */
         .sidebar-user-info {
             padding: 15px 20px;
             display: flex;
@@ -877,18 +840,13 @@ if ($isLoggedIn) {
     </style>
 </head>
 <body>
-    <!-- ============================================
-         HEADER
-         ============================================ -->
     <header>
-        <!-- TOP ROW: Logo, Search, Actions -->
         <div class="header-top">
             <div class="logo">
                 <img src="images/logo.png" alt="WittyMart Logo">
                 <h1>WittyMart Shop</h1>
             </div>
 
-            <!-- Search Bar -->
             <div class="search-wrapper">
                 <form class="search-form" action="search.php" method="GET" id="searchForm">
                     <input type="text" name="q" id="searchInput" placeholder="Search products..." autocomplete="off">
@@ -900,7 +858,6 @@ if ($isLoggedIn) {
                 <div class="search-suggestions" id="searchSuggestions"></div>
             </div>
 
-            <!-- Header Actions -->
             <div class="header-actions">
                 <a href="cart.php" class="header-cart" title="View Cart">
                     <i class="fas fa-shopping-cart cart-icon"></i>
@@ -963,7 +920,6 @@ if ($isLoggedIn) {
             </div>
         </div>
 
-        <!-- BOTTOM ROW: Navigation -->
         <div class="header-bottom">
             <?php
             $current_page = basename($_SERVER['PHP_SELF']);
@@ -1001,10 +957,8 @@ if ($isLoggedIn) {
         </div>
     </header>
 
-    <!-- Sidebar Overlay -->
     <div class="sidebar-overlay" id="sidebarOverlay" onclick="toggleSidebar()"></div>
 
-    <!-- Sidebar -->
     <div class="sidebar" id="sidebar">
         <div class="sidebar-header">
             <h2><i class="fas fa-th-list" style="color:#05573c;"></i> Categories</h2>
@@ -1044,13 +998,9 @@ if ($isLoggedIn) {
     </div>
 
     <script>
-    // ============================================
-    // HEADER SCRIPTS — SCOPED IIFE, NO COLLISIONS
-    // ============================================
     (function () {
         'use strict';
 
-        // ---------- USER DROPDOWN ----------
         window.toggleDropdown = function () {
             const menu = document.getElementById('dropdownMenu');
             if (menu) menu.classList.toggle('active');
@@ -1066,7 +1016,6 @@ if ($isLoggedIn) {
             }
         });
 
-        // ---------- MOBILE MENU TOGGLE ----------
         window.toggleMenu = function () {
             const navLinks = document.getElementById('navLinks');
             const menuIcon = document.getElementById('menuIcon');
@@ -1082,13 +1031,11 @@ if ($isLoggedIn) {
             }
         };
 
-        // Close when clicking outside the mobile nav
         document.addEventListener('click', function (event) {
             const navLinks = document.getElementById('navLinks');
             const menuToggle = document.getElementById('menuToggleBtn');
 
             if (navLinks && navLinks.classList.contains('mobile-open')) {
-                // Ignore clicks on the nav itself or the toggle button
                 if (navLinks.contains(event.target) || menuToggle.contains(event.target)) {
                     return;
                 }
@@ -1098,7 +1045,6 @@ if ($isLoggedIn) {
             }
         });
 
-        // Close mobile nav when a link is tapped
         document.querySelectorAll('.nav-links a').forEach(function (link) {
             link.addEventListener('click', function () {
                 const navLinks = document.getElementById('navLinks');
@@ -1110,7 +1056,6 @@ if ($isLoggedIn) {
             });
         });
 
-        // ---------- SEARCH SUGGESTIONS ----------
         const searchInput = document.getElementById('searchInput');
         const suggestions = document.getElementById('searchSuggestions');
         let searchTimeout;
@@ -1182,7 +1127,6 @@ if ($isLoggedIn) {
             }
         }
 
-        // ---------- CART COUNT REFRESH ----------
         window.refreshCartCount = function () {
             if (!<?php echo json_encode($isLoggedIn); ?>) return;
 
@@ -1212,7 +1156,6 @@ if ($isLoggedIn) {
             if (!document.hidden) window.refreshCartCount();
         });
 
-        // ---------- THEME TOGGLE ----------
         window.toggleTheme = function () {
             document.body.classList.toggle('dark-mode');
             const isDark = document.body.classList.contains('dark-mode');
@@ -1224,7 +1167,6 @@ if ($isLoggedIn) {
             localStorage.setItem('theme', isDark ? 'dark' : 'light');
         };
 
-        // Apply saved theme on load
         const savedThemeHeader = localStorage.getItem('theme');
         if (savedThemeHeader === 'dark') {
             document.body.classList.add('dark-mode');
@@ -1235,7 +1177,6 @@ if ($isLoggedIn) {
             }
         }
 
-        // ---------- SIDEBAR TOGGLE ----------
         window.toggleSidebar = function () {
             const sidebar = document.getElementById('sidebar');
             const overlay = document.getElementById('sidebarOverlay');
