@@ -55,7 +55,7 @@ function isActive($page) {
         <span>M-Pesa Statements</span>
     </a>
         
-    <a href="suppliers.php" class="<?php echo isActive('customers.php'); ?>">
+    <a href="suppliers.php" class="<?php echo isActive('suppliers.php'); ?>">
         <i class="fas fa-truck"></i> Suppliers
     </a>
 <a href="contact_messages.php" class="<?php echo isActive('contact_messages.php'); ?>">
