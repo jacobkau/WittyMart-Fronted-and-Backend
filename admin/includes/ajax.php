@@ -9,7 +9,7 @@ ob_start();
 header('Content-Type: application/json');
 
 try {
-    require_once 'config.php';
+    require_once __DIR__ . '/../config.php';
 } catch (Exception $e) {
     ob_clean();
     echo json_encode(['success' => false, 'message' => 'Configuration error: ' . $e->getMessage()]);
@@ -44,43 +44,80 @@ $admin_actions = [
     'admin_search_products',
 ];
 
-if (in_array($action, $admin_actions)) {
-    $isAdmin = isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'admin';
-    if (!$isAdmin) {
-        ob_clean();
-        echo json_encode(['success' => false, 'message' => 'Admin access required']);
-        exit;
+if (in_array($action, $admin_actions, true) && !isAdmin()) {
+    ob_clean();
+    echo json_encode(['success' => false, 'message' => 'Admin access required']);
+    exit;
+}
+
+function ajaxSafeObjectId($id) {
+    try {
+        return new MongoDB\BSON\ObjectId($id);
+    } catch (Exception $e) {
+        return null;
     }
+}
+
+function ajaxReadInput() {
+    if (!empty($_POST)) return $_POST;
+    $raw = file_get_contents('php://input');
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : [];
+}
+
+function ajaxProductToArray($product) {
+    $arr = (array)$product;
+    $arr['id'] = (string)$product['_id'];
+
+    if (isset($arr['price']) && $arr['price'] instanceof MongoDB\BSON\Decimal128) {
+        $arr['price'] = (float)$arr['price']->__toString();
+    }
+
+    $arr['category_name'] = 'Uncategorized';
+    if (!empty($arr['category_id'])) {
+        global $db;
+        try {
+            $cat = $db->selectCollection('categories')->findOne(
+                ['_id' => new MongoDB\BSON\ObjectId($arr['category_id'])],
+                ['projection' => ['name' => 1]]
+            );
+            if ($cat && !empty($cat['name'])) {
+                $arr['category_name'] = $cat['name'];
+            }
+        } catch (Exception $e) {
+        }
+    }
+
+    return $arr;
 }
 
 try {
     switch ($action) {
 
+        // ============================================================
+        // PRODUCTS
+        // ============================================================
+
         case 'get_product':
             $id = trim($_GET['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
 
             try {
-                $product = $db->selectCollection('products')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
-                if ($product) {
-                    $arr = (array)$product;
-                    $arr['id'] = (string)$product['_id'];
-                    if (isset($arr['price']) && $arr['price'] instanceof MongoDB\BSON\Decimal128) {
-                        $arr['price'] = (float)$arr['price']->__toString();
-                    }
-                    $response = ['success' => true, 'product' => $arr];
-                } else {
-                    $response = ['success' => false, 'message' => 'Product not found'];
-                }
+                $product = $db->selectCollection('products')->findOne(['_id' => $objectId]);
+                $response = $product
+                    ? ['success' => true, 'product' => ajaxProductToArray($product)]
+                    : ['success' => false, 'message' => 'Product not found'];
             } catch (Exception $e) {
                 error_log('Get product error: ' . $e->getMessage());
-                $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
+                $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
         case 'get_product_images':
             $id = trim($_GET['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
 
             try {
                 $images = [];
@@ -95,7 +132,7 @@ try {
                 }
 
                 if (empty($images)) {
-                    $p = $db->selectCollection('products')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                    $p = $db->selectCollection('products')->findOne(['_id' => $objectId]);
                     if ($p) {
                         $url = null;
                         if (!empty($p['image_url'])) {
@@ -123,12 +160,13 @@ try {
             break;
 
         case 'delete_product_image':
-            $input = empty($_POST) ? (json_decode(file_get_contents('php://input'), true) ?: []) : $_POST;
+            $input    = ajaxReadInput();
             $image_id = trim($input['image_id'] ?? $_GET['image_id'] ?? '');
-            if (!$image_id) { $response = ['success' => false, 'message' => 'Invalid image ID']; break; }
+            $objectId = ajaxSafeObjectId($image_id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid image ID']; break; }
 
             try {
-                $img = $db->selectCollection('product_images')->findOne(['_id' => new MongoDB\BSON\ObjectId($image_id)]);
+                $img = $db->selectCollection('product_images')->findOne(['_id' => $objectId]);
                 if (!$img) { $response = ['success' => false, 'message' => 'Image not found']; break; }
 
                 if (!empty($img['image_public_id']) && function_exists('deleteFromCloudinary')) {
@@ -153,7 +191,7 @@ try {
                 $response = ['success' => true, 'message' => 'Image deleted'];
             } catch (Exception $e) {
                 error_log('Delete product image error: ' . $e->getMessage());
-                $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
+                $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
@@ -164,7 +202,7 @@ try {
             $filter_status = trim($_GET['status'] ?? '');
             $filter_stock  = trim($_GET['stock'] ?? '');
             $sort          = $_GET['sort'] ?? 'newest';
-            $page          = max(1, intval($_GET['page'] ?? 1));
+            $page          = max(1, (int)($_GET['page'] ?? 1));
             $per_page      = 12;
             $offset        = ($page - 1) * $per_page;
 
@@ -222,11 +260,7 @@ try {
 
                 $html = '';
                 foreach ($rows as $product) {
-                    $pArr = (array)$product;
-                    $pArr['id'] = (string)$product['_id'];
-                    if (isset($pArr['price']) && $pArr['price'] instanceof MongoDB\BSON\Decimal128) {
-                        $pArr['price'] = (float)$pArr['price']->__toString();
-                    }
+                    $pArr = ajaxProductToArray($product);
 
                     $cid = (string)($pArr['category_id'] ?? '');
                     if ($cid !== '' && !isset($catNames[$cid])) {
@@ -237,13 +271,13 @@ try {
                             $catNames[$cid] = 'Uncategorized';
                         }
                     }
-                    $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
+                    if ($cid !== '') {
+                        $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
+                    }
 
-                    $img_src   = function_exists('getProductImage')
-                                    ? getProductImage($pArr['image'] ?? null, $pArr['image_url'] ?? null)
-                                    : (defined('UPLOAD_URL') ? UPLOAD_URL : '../uploads/products/') . 'no-image.png';
-                    $is_cloud  = !empty($pArr['image_url']) && strpos($pArr['image_url'], 'cloudinary.com') !== false;
-                    $stock_val = intval($pArr['stock'] ?? 0);
+                    $img_src    = getProductImage($pArr['image'] ?? null, $pArr['image_url'] ?? null);
+                    $is_cloud   = !empty($pArr['image_url']) && strpos($pArr['image_url'], 'cloudinary.com') !== false;
+                    $stock_val  = (int)($pArr['stock'] ?? 0);
                     $status_val = $pArr['status'] ?? 'active';
 
                     if ($stock_val <= 0) {
@@ -254,7 +288,7 @@ try {
                         $stock_badge = '<span class="status-badge status-active">' . $stock_val . '</span>';
                     }
 
-                    $pid = htmlspecialchars($pArr['id']);
+                    $pid = htmlspecialchars($pArr['id'], ENT_QUOTES);
                     $html .= '<tr>'
                         . '<td>'
                         .   '<img src="' . htmlspecialchars($img_src) . '" alt="' . htmlspecialchars($pArr['name']) . '" class="product-image-thumb" onerror="this.src=\'../uploads/products/no-image.png\'">'
@@ -289,17 +323,18 @@ try {
                 ];
             } catch (Exception $e) {
                 error_log('Admin search error: ' . $e->getMessage());
-                $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
+                $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
         case 'get_admin':
             $id = trim($_GET['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid admin ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid admin ID']; break; }
 
             try {
                 $admin = $db->selectCollection('users')->findOne(
-                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['_id' => $objectId],
                     ['projection' => ['name' => 1, 'email' => 1, 'phone' => 1, 'role' => 1, 'status' => 1, 'created_at' => 1]]
                 );
 
@@ -317,7 +352,7 @@ try {
             break;
 
         case 'add_product':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
 
             try {
                 $result = $db->selectCollection('products')->insertOne([
@@ -332,6 +367,7 @@ try {
                 ]);
 
                 if ($result->getInsertedCount() > 0) {
+                    logActivity('add_product', 'Product added: ' . ($input['name'] ?? ''));
                     $response = [
                         'success' => true,
                         'message' => 'Product added successfully',
@@ -342,18 +378,19 @@ try {
                 }
             } catch (Exception $e) {
                 error_log('Add product error: ' . $e->getMessage());
-                $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
+                $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
         case 'update_product':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $id    = trim($input['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
 
             try {
                 $res = $db->selectCollection('products')->updateOne(
-                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['_id' => $objectId],
                     ['$set' => [
                         'name'        => sanitize($input['name'] ?? ''),
                         'description' => sanitize($input['description'] ?? ''),
@@ -364,6 +401,9 @@ try {
                         'updated_at'  => new MongoDB\BSON\UTCDateTime(),
                     ]]
                 );
+                if ($res->getMatchedCount() > 0) {
+                    logActivity('update_product', 'Product updated: ' . ($input['name'] ?? ''));
+                }
                 $response = ($res->getMatchedCount() > 0)
                     ? ['success' => true, 'message' => 'Product updated successfully']
                     : ['success' => false, 'message' => 'Failed to update product'];
@@ -374,41 +414,50 @@ try {
             break;
 
         case 'delete_product':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $id    = trim($input['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
 
             try {
-                $res = $db->selectCollection('products')->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
-                $response = ($res->getDeletedCount() > 0)
-                    ? ['success' => true, 'message' => 'Product deleted successfully']
-                    : ['success' => false, 'message' => 'Product not found'];
+                $res = $db->selectCollection('products')->deleteOne(['_id' => $objectId]);
+                if ($res->getDeletedCount() > 0) {
+                    logActivity('delete_product', 'Product deleted: ' . $id);
+                    $response = ['success' => true, 'message' => 'Product deleted successfully'];
+                } else {
+                    $response = ['success' => false, 'message' => 'Product not found'];
+                }
             } catch (Exception $e) {
                 error_log('Delete product error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
+        // ============================================================
+        // ORDERS
+        // ============================================================
+
         case 'get_order':
             $id = trim($_GET['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid order ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid order ID']; break; }
 
             try {
-                $order = $db->selectCollection('orders')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $order = $db->selectCollection('orders')->findOne(['_id' => $objectId]);
                 if ($order) {
                     $orderArr = (array)$order;
                     $orderArr['id'] = (string)$order['_id'];
 
-                    $customer = null;
+                    $orderArr['customer_name'] = '';
                     if (!empty($order['user_id'])) {
                         try {
                             $customer = $db->selectCollection('users')->findOne(
                                 ['_id' => new MongoDB\BSON\ObjectId($order['user_id'])],
                                 ['projection' => ['name' => 1]]
                             );
+                            if ($customer) $orderArr['customer_name'] = $customer['name'] ?? '';
                         } catch (Exception $e) {}
                     }
-                    $orderArr['customer_name'] = $customer['name'] ?? '';
 
                     $items = [];
                     $cursor = $db->selectCollection('order_items')->find(['order_id' => (string)$order['_id']]);
@@ -429,16 +478,20 @@ try {
             break;
 
         case 'update_order_status':
-            $input  = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input  = ajaxReadInput();
             $id     = trim($input['id'] ?? '');
             $status = sanitize($input['status'] ?? '');
-            if (!$id || !$status) { $response = ['success' => false, 'message' => 'Invalid data']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId || !$status) { $response = ['success' => false, 'message' => 'Invalid data']; break; }
 
             try {
                 $res = $db->selectCollection('orders')->updateOne(
-                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['_id' => $objectId],
                     ['$set' => ['status' => $status, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
                 );
+                if ($res->getMatchedCount() > 0) {
+                    logActivity('update_order', 'Order status set to ' . $status . ' for ' . $id);
+                }
                 $response = ($res->getMatchedCount() > 0)
                     ? ['success' => true, 'message' => 'Order status updated successfully']
                     : ['success' => false, 'message' => 'Failed to update order status'];
@@ -449,30 +502,39 @@ try {
             break;
 
         case 'delete_order':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $id    = trim($input['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid order ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid order ID']; break; }
 
             try {
                 $db->selectCollection('order_items')->deleteMany(['order_id' => (string)$id]);
-                $res = $db->selectCollection('orders')->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $res = $db->selectCollection('orders')->deleteOne(['_id' => $objectId]);
 
-                $response = ($res->getDeletedCount() > 0)
-                    ? ['success' => true, 'message' => 'Order deleted successfully']
-                    : ['success' => false, 'message' => 'Failed to delete order'];
+                if ($res->getDeletedCount() > 0) {
+                    logActivity('delete_order', 'Order deleted: ' . $id);
+                    $response = ['success' => true, 'message' => 'Order deleted successfully'];
+                } else {
+                    $response = ['success' => false, 'message' => 'Failed to delete order'];
+                }
             } catch (Exception $e) {
                 error_log('Delete order error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
+        // ============================================================
+        // CUSTOMERS
+        // ============================================================
+
         case 'get_customer':
             $id = trim($_GET['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid customer ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid customer ID']; break; }
 
             try {
                 $customer = $db->selectCollection('users')->findOne([
-                    '_id'  => new MongoDB\BSON\ObjectId($id),
+                    '_id'  => $objectId,
                     'role' => 'user',
                 ]);
 
@@ -491,30 +553,39 @@ try {
             break;
 
         case 'delete_customer':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $id    = trim($input['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid customer ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid customer ID']; break; }
 
             try {
                 $res = $db->selectCollection('users')->deleteOne([
-                    '_id'  => new MongoDB\BSON\ObjectId($id),
+                    '_id'  => $objectId,
                     'role' => 'user',
                 ]);
-                $response = ($res->getDeletedCount() > 0)
-                    ? ['success' => true, 'message' => 'Customer deleted successfully']
-                    : ['success' => false, 'message' => 'Customer not found or cannot be deleted'];
+                if ($res->getDeletedCount() > 0) {
+                    logActivity('delete_customer', 'Customer deleted: ' . $id);
+                    $response = ['success' => true, 'message' => 'Customer deleted successfully'];
+                } else {
+                    $response = ['success' => false, 'message' => 'Customer not found or cannot be deleted'];
+                }
             } catch (Exception $e) {
                 error_log('Delete customer error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
 
+        // ============================================================
+        // CATEGORIES
+        // ============================================================
+
         case 'get_category':
             $id = trim($_GET['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid category ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid category ID']; break; }
 
             try {
-                $category = $db->selectCollection('categories')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $category = $db->selectCollection('categories')->findOne(['_id' => $objectId]);
                 if ($category) {
                     $arr = (array)$category;
                     $arr['id'] = (string)$category['_id'];
@@ -529,7 +600,7 @@ try {
             break;
 
         case 'add_category':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $name  = sanitize($input['name'] ?? '');
             if (!$name) { $response = ['success' => false, 'message' => 'Category name is required']; break; }
 
@@ -541,9 +612,16 @@ try {
                     'created_at' => new MongoDB\BSON\UTCDateTime(),
                 ]);
 
-                $response = ($result->getInsertedCount() > 0)
-                    ? ['success' => true, 'message' => 'Category added successfully', 'id' => (string)$result->getInsertedId()]
-                    : ['success' => false, 'message' => 'Failed to add category'];
+                if ($result->getInsertedCount() > 0) {
+                    logActivity('add_category', 'Category added: ' . $name);
+                    $response = [
+                        'success' => true,
+                        'message' => 'Category added successfully',
+                        'id'      => (string)$result->getInsertedId(),
+                    ];
+                } else {
+                    $response = ['success' => false, 'message' => 'Failed to add category'];
+                }
             } catch (Exception $e) {
                 error_log('Add category error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
@@ -551,15 +629,16 @@ try {
             break;
 
         case 'update_category':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $id    = trim($input['id'] ?? '');
             $name  = sanitize($input['name'] ?? '');
-            if (!$id || !$name) { $response = ['success' => false, 'message' => 'Invalid data']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId || !$name) { $response = ['success' => false, 'message' => 'Invalid data']; break; }
 
             try {
                 $slug = generateSlug($name);
                 $res  = $db->selectCollection('categories')->updateOne(
-                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['_id' => $objectId],
                     ['$set' => ['name' => $name, 'slug' => $slug, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
                 );
                 $response = ($res->getMatchedCount() > 0)
@@ -572,9 +651,10 @@ try {
             break;
 
         case 'delete_category':
-            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $input = ajaxReadInput();
             $id    = trim($input['id'] ?? '');
-            if (!$id) { $response = ['success' => false, 'message' => 'Invalid category ID']; break; }
+            $objectId = ajaxSafeObjectId($id);
+            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid category ID']; break; }
 
             try {
                 $count = $db->selectCollection('products')->countDocuments(['category_id' => (string)$id]);
@@ -583,7 +663,7 @@ try {
                     break;
                 }
 
-                $res = $db->selectCollection('categories')->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $res = $db->selectCollection('categories')->deleteOne(['_id' => $objectId]);
                 $response = ($res->getDeletedCount() > 0)
                     ? ['success' => true, 'message' => 'Category deleted successfully']
                     : ['success' => false, 'message' => 'Failed to delete category'];
@@ -593,14 +673,18 @@ try {
             }
             break;
 
+        // ============================================================
+        // STATS
+        // ============================================================
+
         case 'get_stats':
             try {
-                $stats = [];
-
-                $stats['products']       = $db->selectCollection('products')->countDocuments();
-                $stats['orders']         = $db->selectCollection('orders')->countDocuments();
-                $stats['customers']      = $db->selectCollection('users')->countDocuments(['role' => 'user']);
-                $stats['pending_orders'] = $db->selectCollection('orders')->countDocuments(['status' => 'pending']);
+                $stats = [
+                    'products'       => $db->selectCollection('products')->countDocuments(),
+                    'orders'         => $db->selectCollection('orders')->countDocuments(),
+                    'customers'      => $db->selectCollection('users')->countDocuments(['role' => 'user']),
+                    'pending_orders' => $db->selectCollection('orders')->countDocuments(['status' => 'pending']),
+                ];
 
                 $revenue = 0.0;
                 $cursor = $db->selectCollection('orders')->aggregate([
@@ -621,6 +705,10 @@ try {
             }
             break;
 
+        // ============================================================
+        // LIVE SEARCH
+        // ============================================================
+
         case 'search_products':
             $query = sanitize($_GET['q'] ?? '');
 
@@ -630,7 +718,7 @@ try {
             }
 
             try {
-                $regex = new MongoDB\BSON\Regex(preg_quote($query, '/'), 'i');
+                $regex  = new MongoDB\BSON\Regex(preg_quote($query, '/'), 'i');
                 $cursor = $db->selectCollection('products')->find(
                     ['$or' => [['name' => $regex], ['description' => $regex]]],
                     ['limit' => 10]
@@ -686,16 +774,16 @@ try {
                     $oArr = (array)$o;
                     $oArr['id'] = (string)$o['_id'];
 
-                    $customer = null;
+                    $oArr['customer_name'] = '';
                     if (!empty($o['user_id'])) {
                         try {
                             $customer = $db->selectCollection('users')->findOne(
                                 ['_id' => new MongoDB\BSON\ObjectId($o['user_id'])],
                                 ['projection' => ['name' => 1]]
                             );
+                            if ($customer) $oArr['customer_name'] = $customer['name'] ?? '';
                         } catch (Exception $e) {}
                     }
-                    $oArr['customer_name'] = $customer['name'] ?? '';
                     $orders[] = $oArr;
                 }
 
