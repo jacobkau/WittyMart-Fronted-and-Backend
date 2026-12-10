@@ -1,28 +1,59 @@
 <?php
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-$order_number = $_GET['order'] ?? '';
+$order_number = trim($_GET['order'] ?? '');
 $order = null;
 $items = [];
 
-if ($order_number) {
-    $stmt = $pdo->prepare("
-        SELECT o.*, u.name AS customer_name, u.email AS customer_email,
-               s.name AS supplier_name
-        FROM orders o
-        LEFT JOIN users u ON o.user_id = u.id
-        LEFT JOIN suppliers s ON o.address_id = s.id
-        WHERE o.order_number = ?
-    ");
-    $stmt->execute([$order_number]);
-    $order = $stmt->fetch();
-    
-    if ($order) {
-        $stmt = $pdo->prepare("SELECT * FROM order_items WHERE order_id = ?");
-        $stmt->execute([$order['id']]);
-        $items = $stmt->fetchAll();
+if ($order_number !== '') {
+    try {
+        $ordersColl = $db->selectCollection('orders');
+        $usersColl  = $db->selectCollection('users');
+
+        $orderDoc = $ordersColl->findOne(['order_number' => $order_number]);
+
+        if ($orderDoc) {
+            $order = (array)$orderDoc;
+            $order['id'] = (string)$orderDoc['_id'];
+
+            if (isset($order['total']) && $order['total'] instanceof MongoDB\BSON\Decimal128) {
+                $order['total'] = (float)$order['total']->__toString();
+            } else {
+                $order['total'] = (float)($order['total'] ?? 0);
+            }
+
+            $order['customer_name']  = 'N/A';
+            $order['customer_email'] = '';
+            if (!empty($orderDoc['user_id'])) {
+                try {
+                    $u = $usersColl->findOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($orderDoc['user_id'])],
+                        ['projection' => ['name' => 1, 'email' => 1]]
+                    );
+                    if ($u) {
+                        $order['customer_name']  = $u['name']  ?? 'N/A';
+                        $order['customer_email'] = $u['email'] ?? '';
+                    }
+                } catch (Exception $e) {}
+            }
+
+            $cursor = $db->selectCollection('order_items')->find(['order_id' => (string)$orderDoc['_id']]);
+            foreach ($cursor as $it) {
+                $itArr = (array)$it;
+                $itArr['id'] = (string)$it['_id'];
+                $items[] = $itArr;
+            }
+        }
+    } catch (Exception $e) {
+        error_log('Admin track order error: ' . $e->getMessage());
     }
+}
+
+function formatTrackDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('M d, Y H:i');
+    if ($ts) { $t = strtotime((string)$ts); return $t ? date('M d, Y H:i', $t) : '—'; }
+    return '—';
 }
 ?>
 <!DOCTYPE html>
@@ -52,20 +83,22 @@ if ($order_number) {
                     <input type="text" name="order" placeholder="Enter order number" value="<?php echo htmlspecialchars($order_number); ?>" style="flex:1; padding:10px; border:2px solid #e0e0e0; border-radius:8px;">
                     <button type="submit" style="padding:10px 24px; background:#05573c; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600;">Track</button>
                 </form>
-                
+
                 <?php if ($order): ?>
                     <div style="background:#f8f9fa; padding:16px; border-radius:10px; margin-bottom:20px;">
-                        <strong>Order #<?php echo htmlspecialchars($order['order_number']); ?></strong><br>
-                        Customer: <?php echo htmlspecialchars($order['customer_name'] ?? 'N/A'); ?><br>
-                        Placed: <?php echo date('M d, Y H:i', strtotime($order['created_at'])); ?>
+                        <strong>Order #<?php echo htmlspecialchars($order['order_number'] ?? ''); ?></strong><br>
+                        Customer: <?php echo htmlspecialchars($order['customer_name']); ?><br>
+                        Placed: <?php echo formatTrackDate($order['created_at'] ?? null); ?>
                     </div>
-                    
+
                     <div class="status-timeline">
-                        <?php 
+                        <?php
                         $statuses = ['pending' => 'Pending', 'processing' => 'Processing', 'shipped' => 'Shipped', 'delivered' => 'Delivered'];
-                        $currentIndex = array_search($order['status'], array_keys($statuses));
+                        $currentStatus = $order['status'] ?? 'pending';
+                        $currentIndex  = array_search($currentStatus, array_keys($statuses));
+                        if ($currentIndex === false) $currentIndex = 0;
                         $i = 0;
-                        foreach ($statuses as $key => $label): 
+                        foreach ($statuses as $key => $label):
                         ?>
                             <div class="status-step <?php echo $i <= $currentIndex ? 'active' : ''; ?>">
                                 <div class="dot"><i class="fas <?php echo $i <= $currentIndex ? 'fa-check' : 'fa-circle'; ?>"></i></div>
@@ -73,7 +106,7 @@ if ($order_number) {
                             </div>
                         <?php $i++; endforeach; ?>
                     </div>
-                <?php elseif ($order_number): ?>
+                <?php elseif ($order_number !== ''): ?>
                     <div class="alert alert-error">Order not found.</div>
                 <?php endif; ?>
             </div>
