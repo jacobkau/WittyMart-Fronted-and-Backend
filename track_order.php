@@ -14,28 +14,40 @@ $error = '';
 
 if ($order_number) {
     try {
-        $stmt = $pdo->prepare("
-            SELECT * FROM orders 
-            WHERE order_number = ? AND user_id = ?
-        ");
-        $stmt->execute([$order_number, $user_id]);
-        $order = $stmt->fetch();
+        $order = $db->selectCollection('orders')->findOne([
+            'order_number' => $order_number,
+            'user_id'      => $user_id,
+        ]);
 
         if ($order) {
-            $stmt = $pdo->prepare("SELECT * FROM order_items WHERE order_id = ?");
-            $stmt->execute([$order['id']]);
-            $items = $stmt->fetchAll();
+            $cursor = $db->selectCollection('order_items')->find(
+                ['order_id' => (string)$order['_id']],
+                ['sort' => ['_id' => 1]]
+            );
+            foreach ($cursor as $it) { $items[] = (array)$it; }
         } else {
             $error = 'Order not found or does not belong to your account.';
         }
-    } catch (PDOException $e) { error_log('Track order: '.$e->getMessage()); }
+    } catch (Exception $e) {
+        error_log('Track order: ' . $e->getMessage());
+    }
 }
 
-// Status flow
-$statuses = ['pending' => 'Pending', 'processing' => 'Processing', 'shipped' => 'Shipped', 'delivered' => 'Delivered'];
+$statuses = [
+    'pending'    => 'Pending',
+    'processing' => 'Processing',
+    'shipped'    => 'Shipped',
+    'delivered'  => 'Delivered',
+];
 $currentStatus = $order['status'] ?? 'pending';
-$currentIndex = array_search($currentStatus, array_keys($statuses));
+$currentIndex  = array_search($currentStatus, array_keys($statuses));
 if ($currentIndex === false) $currentIndex = 0;
+
+function formatTrackDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('M d, Y · H:i');
+    if ($ts) return date('M d, Y · H:i', strtotime((string)$ts));
+    return '';
+}
 
 $page_title = 'Track Order';
 ?>
@@ -56,7 +68,6 @@ $page_title = 'Track Order';
         .track-form input:focus { outline:none; border-color:#05573c; }
         .track-form button { padding:12px 26px; background:#05573c; color:#fff; border:none; border-radius:8px; font-weight:600; cursor:pointer; }
         .track-form button:hover { background:#03402c; }
-
         .timeline { position:relative; margin:30px 0; padding:0 10px; }
         .timeline::before { content:''; position:absolute; top:22px; left:10%; right:10%; height:3px; background:#e0e0e0; z-index:1; }
         .timeline-steps { display:flex; justify-content:space-between; position:relative; z-index:2; }
@@ -70,12 +81,10 @@ $page_title = 'Track Order';
         }
         .tl-label { font-size:12px; font-weight:700; color:#888; text-transform:uppercase; letter-spacing:.5px; }
         .tl-step.active .tl-label { color:#05573c; }
-
         .track-info { background:#f8f9fa; padding:16px; border-radius:10px; margin-bottom:20px; }
         .track-info .row { display:flex; justify-content:space-between; padding:6px 0; font-size:14px; }
         .track-info .row .label { color:#888; }
         .track-info .row .value { color:#333; font-weight:600; text-align:right; }
-
         .items-list { margin-top:20px; }
         .items-list h3 { margin:0 0 12px; font-size:14px; text-transform:uppercase; color:#888; letter-spacing:.5px; }
         .item-row { display:flex; gap:12px; padding:10px 0; border-bottom:1px solid #f0f0f0; align-items:center; }
@@ -83,10 +92,8 @@ $page_title = 'Track Order';
         .item-row .it-name { flex:1; font-size:14px; color:#333; font-weight:500; }
         .item-row .it-qty { color:#888; font-size:13px; }
         .item-row .it-total { font-weight:700; color:#05573c; }
-
         .btn-invoice { display:inline-flex; align-items:center; gap:8px; padding:10px 20px; background:#f0f0f0; color:#333; border-radius:8px; text-decoration:none; font-weight:600; margin-top:14px; }
         .btn-invoice:hover { background:#e0e0e0; }
-
         .alert-error { padding:15px 20px; border-radius:8px; margin-bottom:20px; background:#f8d7da; color:#721c24; border:1px solid #f5c6cb; }
     </style>
 </head>
@@ -110,20 +117,20 @@ $page_title = 'Track Order';
 
                 <?php if ($order): ?>
                     <div class="track-info">
-                        <div class="row"><span class="label">Order Number</span><span class="value"><?php echo htmlspecialchars($order['order_number']); ?></span></div>
-                        <div class="row"><span class="label">Status</span><span class="value" style="text-transform:capitalize;"><?php echo htmlspecialchars($order['status']); ?></span></div>
-                        <div class="row"><span class="label">Placed</span><span class="value"><?php echo date('M d, Y · H:i', strtotime($order['created_at'])); ?></span></div>
+                        <div class="row"><span class="label">Order Number</span><span class="value"><?php echo htmlspecialchars($order['order_number'] ?? ''); ?></span></div>
+                        <div class="row"><span class="label">Status</span><span class="value" style="text-transform:capitalize;"><?php echo htmlspecialchars($order['status'] ?? 'pending'); ?></span></div>
+                        <div class="row"><span class="label">Placed</span><span class="value"><?php echo formatTrackDate($order['created_at'] ?? null); ?></span></div>
                         <div class="row"><span class="label">Payment</span><span class="value" style="text-transform:capitalize;"><?php echo str_replace('_', ' ', htmlspecialchars($order['payment_method'] ?? '')); ?></span></div>
                         <?php if (!empty($order['delivery_county'])): ?>
                             <div class="row"><span class="label">Delivery to</span><span class="value"><?php echo htmlspecialchars($order['delivery_county']); ?></span></div>
                         <?php endif; ?>
-                        <div class="row"><span class="label">Total</span><span class="value" style="color:#05573c; font-size:16px;">Ksh <?php echo number_format($order['total'], 0); ?></span></div>
+                        <div class="row"><span class="label">Total</span><span class="value" style="color:#05573c; font-size:16px;">Ksh <?php echo number_format((float)($order['total'] ?? 0), 0); ?></span></div>
                     </div>
 
                     <div class="timeline">
                         <div class="timeline-steps">
-                            <?php $i = 0; foreach ($statuses as $key => $label): 
-                                $isActive = $i <= $currentIndex;
+                            <?php $i = 0; foreach ($statuses as $key => $label):
+                                $isActive  = $i <= $currentIndex;
                                 $isCurrent = $i === $currentIndex;
                             ?>
                                 <div class="tl-step <?php echo $isActive ? 'active' : ''; ?> <?php echo $isCurrent ? 'current' : ''; ?>">
@@ -139,15 +146,15 @@ $page_title = 'Track Order';
                             <h3>Items</h3>
                             <?php foreach ($items as $it): ?>
                                 <div class="item-row">
-                                    <span class="it-name"><?php echo htmlspecialchars($it['product_name']); ?></span>
-                                    <span class="it-qty">× <?php echo $it['quantity']; ?></span>
-                                    <span class="it-total">Ksh <?php echo number_format($it['total'], 0); ?></span>
+                                    <span class="it-name"><?php echo htmlspecialchars($it['product_name'] ?? ''); ?></span>
+                                    <span class="it-qty">× <?php echo (int)($it['quantity'] ?? 0); ?></span>
+                                    <span class="it-total">Ksh <?php echo number_format((float)($it['total'] ?? 0), 0); ?></span>
                                 </div>
                             <?php endforeach; ?>
                         </div>
                     <?php endif; ?>
 
-                    <a href="orders.php?invoice=<?php echo (int)$order['id']; ?>" class="btn-invoice">
+                    <a href="orders.php?invoice=<?php echo urlencode((string)$order['_id']); ?>" class="btn-invoice">
                         <i class="fas fa-file-pdf"></i> Download Invoice
                     </a>
                 <?php elseif (!$order_number): ?>
