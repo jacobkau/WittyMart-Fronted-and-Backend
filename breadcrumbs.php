@@ -19,7 +19,7 @@ try {
             if ($product) {
                 if (isset($product['category_id'])) {
                     try {
-                        $category = $categoriesCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($product['category_id'])]);
+                        $category = $categoriesCollection->findOne(['id' => (int)$product['category_id']]); // Look up by integer ID
                         $product['category_name'] = $category ? $category['name'] : 'Uncategorized';
                     } catch (Exception $e) {
                         $product['category_name'] = 'Uncategorized';
@@ -58,7 +58,7 @@ try {
     $cursor = $categoriesCollection->find([], ['sort' => ['name' => 1]]);
     $categories = $cursor->toArray();
     foreach ($categories as &$cat) {
-        $cat['id'] = (string)$cat['_id'];
+        $cat['id'] = (int)$cat['id']; // Ensure it's an integer
     }
 } catch (Exception $e) {
     error_log('Get categories error: ' . $e->getMessage());
@@ -80,7 +80,7 @@ function getProductsByCategory($category_id, $limit = 6) {
         
         $cursor = $productsCollection->find(
             [
-                'category_id' => (string)$category_id,
+                'category_id' => (int)$category_id, // CAST TO INT
                 '$or' => [['status' => 'active'], ['status' => null]]
             ],
             ['sort' => ['created_at' => -1], 'limit' => $limit]
@@ -93,7 +93,7 @@ function getProductsByCategory($category_id, $limit = 6) {
             
             if (isset($p['category_id'])) {
                 try {
-                    $cat = $categoriesCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($p['category_id'])]);
+                    $cat = $categoriesCollection->findOne(['id' => (int)$p['category_id']]); // Look up by integer ID
                     $p['category_name'] = $cat ? $cat['name'] : 'Uncategorized';
                 } catch (Exception $e) {}
             }
@@ -233,7 +233,7 @@ function renderProductCard($product, $wishlistIds, $cartQuantities) {
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
     <style>
-        /* Keep your exact styles here */
+        /* Keep existing styles */
         html { scroll-behavior: smooth; }
         .product-image-container { position: relative; width: 100%; height: 200px; overflow: hidden; border-radius: 8px; background: #f5f5f5; }
         .product-image-container img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.3s ease; }
@@ -355,7 +355,7 @@ function renderProductCard($product, $wishlistIds, $cartQuantities) {
     <?php include "footer.php"; ?>
 
     <script>
-        /* Keep your exact JavaScript here */
+        /* Keep existing JavaScript */
         const isLoggedIn = <?php echo $isLoggedIn ? 'true' : 'false'; ?>;
         function showToast(message, type = 'success') {
             const toast = document.getElementById('toast');
