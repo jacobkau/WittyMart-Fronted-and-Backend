@@ -1,7 +1,4 @@
 <?php
-// ============================================
-// CONTACT FORM ENDPOINT 
-// ============================================
 require_once 'includes/config.php';
 
 header('Content-Type: application/json');
@@ -23,7 +20,6 @@ $email   = trim($input['email']   ?? '');
 $message = trim($input['message'] ?? '');
 $subject = trim($input['subject'] ?? 'New contact message from WittyMart');
 
-// Validation
 if ($name === '' || $email === '' || $message === '') {
     echo json_encode(['success' => false, 'message' => 'Please fill in all fields.']);
     exit;
@@ -37,28 +33,31 @@ if (strlen($message) < 5) {
     exit;
 }
 
-// ---- Save to DB (matches your exact schema) ----
 $savedId = null;
 try {
-    $stmt = $pdo->prepare("
-        INSERT INTO contact_us (name, email, message, status, created_at)
-        VALUES (?, ?, ?, 'unread', NOW())
-        RETURNING id
-    ");
-    $stmt->execute([$name, $email, $message]);
-    $savedId = $stmt->fetchColumn();
+    $result = $db->selectCollection('contact_us')->insertOne([
+        'name'       => $name,
+        'email'      => $email,
+        'message'    => $message,
+        'status'     => 'unread',
+        'created_at' => new MongoDB\BSON\UTCDateTime(),
+    ]);
+    $savedId = (string)$result->getInsertedId();
 
     if (function_exists('logActivity')) {
-        logActivity('contact_message', "Contact from {$email}",
-            $_SESSION['user_id'] ?? null, $_SESSION['user_name'] ?? '');
+        logActivity(
+            'contact_message',
+            "Contact from {$email}",
+            $_SESSION['user_id'] ?? null,
+            $_SESSION['user_name'] ?? ''
+        );
     }
-} catch (PDOException $e) {
+} catch (Exception $e) {
     error_log('Contact DB save error: ' . $e->getMessage());
     echo json_encode(['success' => false, 'message' => 'Could not save your message. Please try again.']);
     exit;
 }
 
-// ---- Forward to Formspree (best-effort) ----
 $formspreeId = getenv('CONTACT_FORMSPREE_ID') ?: (getenv('FORMSPREE_FORM_ID') ?: '');
 
 if ($formspreeId !== '') {
@@ -99,7 +98,6 @@ if ($formspreeId !== '') {
     }
 }
 
-// ---- Respond ----
 echo json_encode([
     'success' => true,
     'message' => "{$name}! Your message has been sent. We'll get back to you soon.",
