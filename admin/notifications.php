@@ -1,128 +1,114 @@
 <?php
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-// ============================================
-// HANDLE ACTIONS
-// ============================================
-$message = '';
+$message     = '';
 $messageType = '';
+
+function getColorClass($color) {
+    $colors = [
+        'primary' => '#3498db',
+        'info'    => '#17a2b8',
+        'success' => '#28a745',
+        'warning' => '#ffc107',
+        'danger'  => '#dc3545',
+    ];
+    return $colors[$color] ?? '#6c757d';
+}
+
+function timeAgo($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) {
+        $time = $ts->toDateTime()->getTimestamp();
+    } elseif ($ts) {
+        $time = strtotime((string)$ts) ?: 0;
+    } else {
+        return '—';
+    }
+    if ($time === 0) return '—';
+    $diff = time() - $time;
+    if ($diff < 0) $diff = 0;
+
+    if ($diff < 60)     return $diff . 's ago';
+    if ($diff < 3600)   return floor($diff / 60) . 'm ago';
+    if ($diff < 86400)  return floor($diff / 3600) . 'h ago';
+    if ($diff < 604800) return floor($diff / 86400) . 'd ago';
+    return date('M d, Y', $time);
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     $action = $_POST['action'];
-    $id     = intval($_POST['id'] ?? 0);
+    $id     = trim($_POST['id'] ?? '');
     $type   = sanitize($_POST['type'] ?? '');
 
-    // -------- MARK SINGLE AS READ --------
     if ($action === 'mark_read') {
         try {
-            $updated = false;
-            $rows    = 0;
-
-            switch ($type) {
-                case 'contact':
-                    $stmt = $pdo->prepare("UPDATE contact_us SET status = 'read' WHERE id = ?");
-                    $stmt->execute([$id]);
-                    $rows = $stmt->rowCount();
-                    $updated = true;
-                    break;
-
-                case 'newsletter':
-                    // Mark as active (i.e., no longer 'pending'/new)
-                    $stmt = $pdo->prepare("UPDATE newsletter_subscribers SET status = 'active' WHERE id = ?");
-                    $stmt->execute([$id]);
-                    $rows = $stmt->rowCount();
-                    $updated = true;
-                    break;
-
-                case 'agent':
-                    $stmt = $pdo->prepare("UPDATE agent_chat_requests SET status = 'resolved' WHERE id = ?");
-                    $stmt->execute([$id]);
-                    $rows = $stmt->rowCount();
-                    $updated = true;
-                    break;
-
-                case 'order':
-                    $stmt = $pdo->prepare("UPDATE orders SET status = 'processing' WHERE id = ?");
-                    $stmt->execute([$id]);
-                    $rows = $stmt->rowCount();
-                    $updated = true;
-                    break;
-
-                case 'login':
-                    try {
-                        $stmt = $pdo->prepare("UPDATE activity_logs SET read_at = NOW() WHERE id = ?");
-                        $stmt->execute([$id]);
-                        $rows = $stmt->rowCount();
-                    } catch (PDOException $e) {
-                        $rows = 1;
-                    }
-                    $updated = true;
-                    break;
-
-                default:
-                    throw new Exception('Invalid notification type');
-            }
-
-            if ($updated) {
-                if ($rows > 0) {
-                    $message     = 'Notification marked as read!';
-                    $messageType = 'success';
-                } else {
-                    $message     = 'Nothing was updated — the notification may already be read, or the record was not found.';
-                    $messageType = 'error';
+            $rows = 0;
+            if ($id !== '') {
+                $oid = new MongoDB\BSON\ObjectId($id);
+                switch ($type) {
+                    case 'contact':
+                        $rows = $db->selectCollection('contact_us')->updateOne(['_id' => $oid], ['$set' => ['status' => 'read']])->getModifiedCount();
+                        break;
+                    case 'newsletter':
+                        $rows = $db->selectCollection('newsletter_subscribers')->updateOne(['_id' => $oid], ['$set' => ['status' => 'active']])->getModifiedCount();
+                        break;
+                    case 'agent':
+                        $rows = $db->selectCollection('agent_chat_requests')->updateOne(['_id' => $oid], ['$set' => ['status' => 'resolved']])->getModifiedCount();
+                        break;
+                    case 'order':
+                        $rows = $db->selectCollection('orders')->updateOne(['_id' => $oid], ['$set' => ['status' => 'processing']])->getModifiedCount();
+                        break;
+                    case 'login':
+                        try {
+                            $rows = $db->selectCollection('activity_logs')->updateOne(['_id' => $oid], ['$set' => ['read_at' => new MongoDB\BSON\UTCDateTime()]])->getModifiedCount();
+                        } catch (Exception $e) {
+                            $rows = 1;
+                        }
+                        break;
+                    default:
+                        throw new Exception('Invalid notification type');
                 }
             }
-        } catch (PDOException $e) {
-            error_log('Mark read PDO error: ' . $e->getMessage());
-            $message     = 'Database error: ' . $e->getMessage();
-            $messageType = 'error';
+
+            if ($rows > 0) {
+                $message     = 'Notification marked as read!';
+                $messageType = 'success';
+            } else {
+                $message     = 'Nothing was updated — the notification may already be read, or the record was not found.';
+                $messageType = 'error';
+            }
         } catch (Exception $e) {
-            $message     = $e->getMessage();
+            error_log('Mark read error: ' . $e->getMessage());
+            $message     = 'Error: ' . $e->getMessage();
             $messageType = 'error';
         }
     }
 
-    // -------- MARK ALL AS READ --------
     if ($action === 'mark_all_read') {
         try {
             $total = 0;
-
-            $stmt = $pdo->exec("UPDATE contact_us SET status = 'read' WHERE status = 'unread'");
-            $total += $stmt;
-
-            $stmt = $pdo->exec("UPDATE newsletter_subscribers SET status = 'active' WHERE status = 'pending'");
-            $total += $stmt;
-
-            $stmt = $pdo->exec("UPDATE agent_chat_requests SET status = 'resolved' WHERE status = 'pending'");
-            $total += $stmt;
-
-            $stmt = $pdo->exec("UPDATE orders SET status = 'processing' WHERE status = 'pending'");
-            $total += $stmt;
+            $total += $db->selectCollection('contact_us')->updateMany(['status' => 'unread'], ['$set' => ['status' => 'read']])->getModifiedCount();
+            $total += $db->selectCollection('newsletter_subscribers')->updateMany(['status' => 'pending'], ['$set' => ['status' => 'active']])->getModifiedCount();
+            $total += $db->selectCollection('agent_chat_requests')->updateMany(['status' => 'pending'], ['$set' => ['status' => 'resolved']])->getModifiedCount();
+            $total += $db->selectCollection('orders')->updateMany(['status' => 'pending'], ['$set' => ['status' => 'processing']])->getModifiedCount();
 
             try {
-                $stmt = $pdo->exec("UPDATE activity_logs SET read_at = NOW() WHERE read_at IS NULL AND action = 'failed_login'");
-                $total += $stmt;
-            } catch (PDOException $e) {
-                // ignore — column may not exist
+                $total += $db->selectCollection('activity_logs')->updateMany(
+                    ['action' => 'failed_login', 'read_at' => null],
+                    ['$set' => ['read_at' => new MongoDB\BSON\UTCDateTime()]]
+                )->getModifiedCount();
+            } catch (Exception $e) {
             }
 
             $message     = "Marked $total notification(s) as read.";
             $messageType = 'success';
-        } catch (PDOException $e) {
+        } catch (Exception $e) {
             error_log('Mark all read error: ' . $e->getMessage());
             $message     = 'Database error: ' . $e->getMessage();
             $messageType = 'error';
         }
     }
 
-    // -------- DELETE --------
     if ($action === 'delete') {
         try {
             $table = sanitize($_POST['table'] ?? '');
@@ -131,11 +117,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             if (!in_array($table, $allowed, true)) {
                 throw new Exception('Invalid table name');
             }
+            if ($id === '') {
+                throw new Exception('Invalid ID');
+            }
 
-            $stmt = $pdo->prepare("DELETE FROM $table WHERE id = ?");
-            $stmt->execute([$id]);
+            $res = $db->selectCollection($table)->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
 
-            if ($stmt->rowCount() > 0) {
+            if ($res->getDeletedCount() > 0) {
                 $message     = 'Notification deleted successfully!';
                 $messageType = 'success';
             } else {
@@ -149,178 +137,196 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     }
 }
 
-// ============================================
-// FETCH NOTIFICATIONS
-// ============================================
 $notifications = [];
 
 try {
-    // 1. Contact Us — show ALL (unread first, then recent read)
     try {
-        $stmt = $pdo->query("
-            SELECT id, name, email, message, status, created_at
-            FROM contact_us
-            ORDER BY
-                CASE WHEN status = 'unread' THEN 0 ELSE 1 END,
-                created_at DESC
-            LIMIT 50
-        ");
-        foreach ($stmt->fetchAll() as $notif) {
-            $isUnread = ($notif['status'] ?? 'unread') === 'unread';
+        $cursor = $db->selectCollection('contact_us')->find(
+            [],
+            ['sort' => ['status' => 1, 'created_at' => -1], 'limit' => 50]
+        );
+        foreach ($cursor as $doc) {
+            $isUnread = ($doc['status'] ?? 'unread') === 'unread';
+            $msgText  = (string)($doc['message'] ?? '');
             $notifications[] = [
-                'id'          => $notif['id'],
+                'id'          => (string)$doc['_id'],
                 'type'        => 'contact',
                 'type_label'  => 'Contact Message',
                 'icon'        => 'fa-envelope',
                 'color'       => 'info',
-                'title'       => "Message from " . htmlspecialchars($notif['name']),
-                'description' => substr(htmlspecialchars($notif['message']), 0, 100) . (strlen($notif['message']) > 100 ? '...' : ''),
-                'user'        => htmlspecialchars($notif['name']),
-                'email'       => htmlspecialchars($notif['email']),
+                'title'       => 'Message from ' . htmlspecialchars($doc['name'] ?? ''),
+                'description' => substr(htmlspecialchars($msgText), 0, 100) . (strlen($msgText) > 100 ? '...' : ''),
+                'user'        => htmlspecialchars($doc['name'] ?? ''),
+                'email'       => htmlspecialchars($doc['email'] ?? ''),
                 'status'      => $isUnread ? 'unread' : 'read',
-                'created_at'  => $notif['created_at'],
-                'link'        => 'contact_messages.php?id=' . $notif['id'],
+                'created_at'  => $doc['created_at'] ?? null,
+                'link'        => 'contact_messages.php?id=' . (string)$doc['_id'],
             ];
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Notifications: contact_us query failed — ' . $e->getMessage());
     }
 
-    // 2. Newsletter — show ALL subscribers (recent first, newest 50)
     try {
-        $stmt = $pdo->query("
-            SELECT id, email, status, created_at
-            FROM newsletter_subscribers
-            ORDER BY created_at DESC
-            LIMIT 50
-        ");
-        foreach ($stmt->fetchAll() as $notif) {
-            $status = $notif['status'] ?? 'active';
+        $cursor = $db->selectCollection('newsletter_subscribers')->find(
+            [],
+            ['sort' => ['created_at' => -1], 'limit' => 50]
+        );
+        foreach ($cursor as $doc) {
+            $status = $doc['status'] ?? 'active';
             $notifications[] = [
-                'id'          => $notif['id'],
+                'id'          => (string)$doc['_id'],
                 'type'        => 'newsletter',
                 'type_label'  => 'Newsletter Subscriber',
                 'icon'        => 'fa-newspaper',
                 'color'       => 'success',
-                'title'       => "Newsletter subscriber",
-                'description' => "Email: " . htmlspecialchars($notif['email']),
-                'user'        => htmlspecialchars($notif['email']),
-                'email'       => htmlspecialchars($notif['email']),
+                'title'       => 'Newsletter subscriber',
+                'description' => 'Email: ' . htmlspecialchars($doc['email'] ?? ''),
+                'user'        => htmlspecialchars($doc['email'] ?? ''),
+                'email'       => htmlspecialchars($doc['email'] ?? ''),
                 'status'      => $status,
-                'created_at'  => $notif['created_at'],
-                'link'        => 'newsletter.php?id=' . $notif['id'],
+                'created_at'  => $doc['created_at'] ?? null,
+                'link'        => 'newsletter.php?id=' . (string)$doc['_id'],
             ];
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Notifications: newsletter query failed — ' . $e->getMessage());
     }
 
-    // 3. Agent Requests
     try {
-        $stmt = $pdo->query("
-            SELECT acr.id, acr.message, acr.status, acr.created_at,
-                   u.name AS user_name, u.email AS user_email
-            FROM agent_chat_requests acr
-            LEFT JOIN users u ON acr.user_id = u.id
-            WHERE acr.status = 'pending'
-            ORDER BY acr.created_at DESC
-        ");
-        foreach ($stmt->fetchAll() as $notif) {
+        $cursor = $db->selectCollection('agent_chat_requests')->find(
+            ['status' => 'pending'],
+            ['sort' => ['created_at' => -1]]
+        );
+        $usersColl = $db->selectCollection('users');
+        $userCache = [];
+        foreach ($cursor as $doc) {
+            $uid = (string)($doc['user_id'] ?? '');
+            if ($uid !== '' && !array_key_exists($uid, $userCache)) {
+                try {
+                    $u = $usersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($uid)], ['projection' => ['name' => 1, 'email' => 1]]);
+                    $userCache[$uid] = ['name' => $u['name'] ?? '', 'email' => $u['email'] ?? ''];
+                } catch (Exception $e) {
+                    $userCache[$uid] = ['name' => '', 'email' => ''];
+                }
+            }
+            $un = $userCache[$uid]['name'] ?? 'Guest';
+            $ue = $userCache[$uid]['email'] ?? '';
+            $msg = (string)($doc['message'] ?? '');
+
             $notifications[] = [
-                'id'          => $notif['id'],
+                'id'          => (string)$doc['_id'],
                 'type'        => 'agent',
                 'type_label'  => 'Agent Request',
                 'icon'        => 'fa-headset',
                 'color'       => 'warning',
-                'title'       => "New agent chat request from " . htmlspecialchars($notif['user_name'] ?? 'Guest'),
-                'description' => substr(htmlspecialchars($notif['message'] ?? 'No message'), 0, 100) . (strlen($notif['message'] ?? '') > 100 ? '...' : ''),
-                'user'        => htmlspecialchars($notif['user_name'] ?? 'Guest'),
-                'email'       => htmlspecialchars($notif['user_email'] ?? ''),
-                'status'      => $notif['status'],
-                'created_at'  => $notif['created_at'],
-                'link'        => 'agent_requests.php?id=' . $notif['id'],
+                'title'       => 'New agent chat request from ' . htmlspecialchars($un),
+                'description' => substr(htmlspecialchars($msg ?: 'No message'), 0, 100) . (strlen($msg) > 100 ? '...' : ''),
+                'user'        => htmlspecialchars($un),
+                'email'       => htmlspecialchars($ue),
+                'status'      => $doc['status'] ?? 'pending',
+                'created_at'  => $doc['created_at'] ?? null,
+                'link'        => 'agent_requests.php?id=' . (string)$doc['_id'],
             ];
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Notifications: agent_chat_requests query failed — ' . $e->getMessage());
     }
 
-    // 4. Failed Logins
     try {
-        $stmt = $pdo->query("
-            SELECT id, user_name, action, details, ip_address, created_at
-            FROM activity_logs
-            WHERE action = 'failed_login'
-              AND created_at > NOW() - INTERVAL '24 hours'
-            ORDER BY created_at DESC
-        ");
-        foreach ($stmt->fetchAll() as $notif) {
+        $since = new MongoDB\BSON\UTCDateTime((time() - 86400) * 1000);
+        $cursor = $db->selectCollection('activity_logs')->find(
+            ['action' => 'failed_login', 'created_at' => ['$gt' => $since]],
+            ['sort' => ['created_at' => -1]]
+        );
+        foreach ($cursor as $doc) {
             $notifications[] = [
-                'id'          => $notif['id'],
+                'id'          => (string)$doc['_id'],
                 'type'        => 'login',
                 'type_label'  => 'Failed Login Attempt',
                 'icon'        => 'fa-shield-alt',
                 'color'       => 'danger',
-                'title'       => "Failed admin login attempt",
-                'description' => "IP: " . htmlspecialchars($notif['ip_address'] ?? '') . " - " . htmlspecialchars($notif['details'] ?? ''),
-                'user'        => htmlspecialchars($notif['user_name'] ?? 'Unknown'),
+                'title'       => 'Failed admin login attempt',
+                'description' => 'IP: ' . htmlspecialchars($doc['ip_address'] ?? '') . ' - ' . htmlspecialchars($doc['description'] ?? ''),
+                'user'        => htmlspecialchars($doc['user_name'] ?? 'Unknown'),
                 'email'       => '',
                 'status'      => 'unread',
-                'created_at'  => $notif['created_at'],
-                'link'        => 'activity_logs.php?id=' . $notif['id'],
+                'created_at'  => $doc['created_at'] ?? null,
+                'link'        => 'activity_logs.php?id=' . (string)$doc['_id'],
             ];
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Notifications: activity_logs query failed — ' . $e->getMessage());
     }
 
-    // 5. Pending Orders
     try {
-        $stmt = $pdo->query("
-            SELECT o.id, o.order_number, o.total, o.status, o.created_at,
-                   u.name AS user_name, u.email AS user_email
-            FROM orders o
-            LEFT JOIN users u ON o.user_id = u.id
-            WHERE o.status = 'pending'
-            ORDER BY o.created_at DESC
-        ");
-        foreach ($stmt->fetchAll() as $notif) {
+        $cursor = $db->selectCollection('orders')->find(
+            ['status' => 'pending'],
+            ['sort' => ['created_at' => -1]]
+        );
+        $usersColl = $db->selectCollection('users');
+        $userCache = [];
+        foreach ($cursor as $doc) {
+            $uid = (string)($doc['user_id'] ?? '');
+            if ($uid !== '' && !array_key_exists($uid, $userCache)) {
+                try {
+                    $u = $usersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($uid)], ['projection' => ['name' => 1, 'email' => 1]]);
+                    $userCache[$uid] = ['name' => $u['name'] ?? '', 'email' => $u['email'] ?? ''];
+                } catch (Exception $e) {
+                    $userCache[$uid] = ['name' => '', 'email' => ''];
+                }
+            }
+            $un = $userCache[$uid]['name'] ?? 'Guest';
+            $ue = $userCache[$uid]['email'] ?? '';
+
+            $total = (float)($doc['total'] ?? 0);
+            if ($total instanceof MongoDB\BSON\Decimal128) $total = (float)$total->__toString();
+
             $notifications[] = [
-                'id'          => $notif['id'],
+                'id'          => (string)$doc['_id'],
                 'type'        => 'order',
                 'type_label'  => 'Pending Order',
                 'icon'        => 'fa-truck',
                 'color'       => 'primary',
-                'title'       => "New pending order #" . htmlspecialchars($notif['order_number']),
-                'description' => "Total: Ksh " . number_format($notif['total'], 2) . " - " . htmlspecialchars($notif['user_name'] ?? 'Guest'),
-                'user'        => htmlspecialchars($notif['user_name'] ?? 'Guest'),
-                'email'       => htmlspecialchars($notif['user_email'] ?? ''),
-                'status'      => $notif['status'],
-                'created_at'  => $notif['created_at'],
-                'link'        => 'orders.php?id=' . $notif['id'],
+                'title'       => 'New pending order #' . htmlspecialchars($doc['order_number'] ?? ''),
+                'description' => 'Total: Ksh ' . number_format($total, 2) . ' - ' . htmlspecialchars($un),
+                'user'        => htmlspecialchars($un),
+                'email'       => htmlspecialchars($ue),
+                'status'      => $doc['status'] ?? 'pending',
+                'created_at'  => $doc['created_at'] ?? null,
+                'link'        => 'orders.php?id=' . (string)$doc['_id'],
             ];
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Notifications: orders query failed — ' . $e->getMessage());
     }
 
-    // Sort newest first
     usort($notifications, function ($a, $b) {
-        return strtotime($b['created_at']) - strtotime($a['created_at']);
+        $ta = ($a['created_at'] instanceof MongoDB\BSON\UTCDateTime) ? $a['created_at']->toDateTime()->getTimestamp() : (strtotime((string)$a['created_at']) ?: 0);
+        $tb = ($b['created_at'] instanceof MongoDB\BSON\UTCDateTime) ? $b['created_at']->toDateTime()->getTimestamp() : (strtotime((string)$b['created_at']) ?: 0);
+        return $tb - $ta;
     });
 
-} catch (PDOException $e) {
+} catch (Exception $e) {
     error_log('Get notifications error: ' . $e->getMessage());
     $notifications = [];
 }
 
-// ============================================
-// COUNTS
-// ============================================
 $totalNotifications = count($notifications);
 $unreadCount = 0;
 foreach ($notifications as $n) {
     if (in_array($n['status'], ['unread', 'pending'], true)) $unreadCount++;
+}
+
+function getTableName($type) {
+    $tables = [
+        'contact'    => 'contact_us',
+        'newsletter' => 'newsletter_subscribers',
+        'agent'      => 'agent_chat_requests',
+        'login'      => 'activity_logs',
+        'order'      => 'orders',
+    ];
+    return $tables[$type] ?? '';
 }
 
 $page_title = 'Notifications';
@@ -403,7 +409,7 @@ $page_title = 'Notifications';
                             <tbody>
                                 <?php foreach ($notifications as $notif): ?>
                                     <?php
-                                        $isUnread  = in_array($notif['status'], ['unread', 'pending'], true);
+                                        $isUnread   = in_array($notif['status'], ['unread', 'pending'], true);
                                         $dataStatus = $isUnread ? 'unread' : 'read';
                                     ?>
                                     <tr class="notification-<?php echo $notif['type']; ?>"
@@ -432,7 +438,7 @@ $page_title = 'Notifications';
                                             </div>
                                         </td>
                                         <td>
-                                            <span title="<?php echo date('Y-m-d H:i:s', strtotime($notif['created_at'])); ?>">
+                                            <span title="<?php echo timeAgo($notif['created_at']); ?>">
                                                 <?php echo timeAgo($notif['created_at']); ?>
                                             </span>
                                         </td>
@@ -448,7 +454,7 @@ $page_title = 'Notifications';
                                             <?php if ($isUnread): ?>
                                                 <form method="POST" style="display:inline;">
                                                     <input type="hidden" name="action" value="mark_read">
-                                                    <input type="hidden" name="id" value="<?php echo $notif['id']; ?>">
+                                                    <input type="hidden" name="id" value="<?php echo htmlspecialchars($notif['id']); ?>">
                                                     <input type="hidden" name="type" value="<?php echo $notif['type']; ?>">
                                                     <button type="submit" class="btn-sm btn-success" title="Mark as read">
                                                         <i class="fas fa-check"></i>
@@ -457,7 +463,7 @@ $page_title = 'Notifications';
                                             <?php endif; ?>
                                             <form method="POST" style="display:inline;">
                                                 <input type="hidden" name="action" value="delete">
-                                                <input type="hidden" name="id" value="<?php echo $notif['id']; ?>">
+                                                <input type="hidden" name="id" value="<?php echo htmlspecialchars($notif['id']); ?>">
                                                 <input type="hidden" name="table" value="<?php echo getTableName($notif['type']); ?>">
                                                 <button type="submit" class="btn-sm btn-delete" onclick="return confirm('Are you sure you want to delete this notification?')">
                                                     <i class="fas fa-trash"></i>
@@ -518,16 +524,7 @@ $page_title = 'Notifications';
     </script>
 
     <style>
-        .notification-icon {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 35px;
-            height: 35px;
-            border-radius: 50%;
-            color: white;
-            margin-right: 8px;
-        }
+        .notification-icon { display: inline-flex; align-items: center; justify-content: center; width: 35px; height: 35px; border-radius: 50%; color: white; margin-right: 8px; }
         .notification-icon i { font-size: 14px; }
         .notification-type-label { font-size: 12px; font-weight: 500; color: #6c757d; }
         .notification-content { padding: 2px 0; }
@@ -539,55 +536,8 @@ $page_title = 'Notifications';
         .empty-state i { font-size: 60px; color: #28a745; display: block; margin-bottom: 15px; }
         .empty-state h3 { font-size: 22px; color: #1a2332; margin-bottom: 8px; }
         .empty-state p { color: #6c757d; font-size: 16px; }
-        .btn-sm.btn-success {
-            background: #28a745;
-            color: white;
-            border: none;
-            padding: 5px 10px;
-            border-radius: 4px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-        }
+        .btn-sm.btn-success { background: #28a745; color: white; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer; transition: all 0.3s ease; }
         .btn-sm.btn-success:hover { background: #218838; }
     </style>
 </body>
 </html>
-
-<?php
-// ============================================
-// HELPER FUNCTIONS
-// ============================================
-
-function getColorClass($color) {
-    $colors = [
-        'primary' => '#3498db',
-        'info'    => '#17a2b8',
-        'success' => '#28a745',
-        'warning' => '#ffc107',
-        'danger'  => '#dc3545',
-    ];
-    return $colors[$color] ?? '#6c757d';
-}
-
-function getTableName($type) {
-    $tables = [
-        'contact'    => 'contact_us',
-        'newsletter' => 'newsletter_subscribers',
-        'agent'      => 'agent_chat_requests',
-        'login'      => 'activity_logs',
-        'order'      => 'orders',
-    ];
-    return $tables[$type] ?? '';
-}
-
-function timeAgo($datetime) {
-    $time = strtotime($datetime);
-    $diff = time() - $time;
-
-    if ($diff < 60)         return $diff . 's ago';
-    if ($diff < 3600)       return floor($diff / 60) . 'm ago';
-    if ($diff < 86400)      return floor($diff / 3600) . 'h ago';
-    if ($diff < 604800)     return floor($diff / 86400) . 'd ago';
-    return date('M d, Y', $time);
-}
-?>
