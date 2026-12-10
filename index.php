@@ -1,200 +1,218 @@
 <?php
-// ===== ENABLE ERROR REPORTING FOR DEBUGGING =====
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
 require_once 'includes/config.php';
 
-// ===== CHECK IF PDO IS AVAILABLE =====
-if (!isset($pdo)) {
-    error_log('PDO not available in index.php');
+if (!isset($db)) {
+    error_log('MongoDB connection not available in index.php');
     die('Database connection error. Please try again later.');
 }
 
-// ===== CHECK IF USER IS LOGGED IN =====
 $isLoggedIn = isset($_SESSION['user_id']);
-$userName = $_SESSION['user_name'] ?? '';
+$userName   = $_SESSION['user_name'] ?? '';
 
-// ===== FETCH SLIDER IMAGES =====
+function mongoPrice($v) {
+    if ($v instanceof MongoDB\BSON\Decimal128) return (float)$v->__toString();
+    return (float)($v ?? 0);
+}
+
+function mongoStrId($doc) {
+    if (is_array($doc) && isset($doc['_id'])) return (string)$doc['_id'];
+    if (is_object($doc) && isset($doc->_id)) return (string)$doc->_id;
+    return '';
+}
+
+$slider_images = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT * FROM slider_images 
-        WHERE status = 'active' 
-        ORDER BY display_order ASC, created_at DESC
-    ");
-    $stmt->execute();
-    $slider_images = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $cursor = $db->selectCollection('slider_images')->find(
+        ['status' => 'active'],
+        ['sort' => ['display_order' => 1, 'created_at' => -1]]
+    );
+    foreach ($cursor as $s) { $slider_images[] = (array)$s; }
+} catch (Exception $e) {
     error_log('Slider images error: ' . $e->getMessage());
-    $slider_images = [];
 }
 
-// ===== FETCH FEATURED PRODUCTS =====
+$featured_products = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT p.*, c.name as category_name 
-        FROM products p
-        INNER JOIN featured_products fp ON p.id = fp.product_id
-        LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.status = 'active' OR p.status IS NULL
-        ORDER BY fp.display_order ASC, p.created_at DESC
-        LIMIT 8
-    ");
-    $stmt->execute();
-    $featured_products = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $featuredIds = [];
+    foreach ($db->selectCollection('featured_products')->find([], ['sort' => ['display_order' => 1]]) as $fp) {
+        if (!empty($fp['product_id'])) $featuredIds[] = (string)$fp['product_id'];
+    }
+
+    if (!empty($featuredIds)) {
+        $objectIds = [];
+        foreach (array_slice($featuredIds, 0, 8) as $id) {
+            try { $objectIds[] = new MongoDB\BSON\ObjectId($id); }
+            catch (Exception $e) { continue; }
+        }
+        if (!empty($objectIds)) {
+            $cursor = $db->selectCollection('products')->find(
+                ['_id' => ['$in' => $objectIds], 'status' => ['$in' => ['active', null]]],
+                ['limit' => 8]
+            );
+            foreach ($cursor as $p) { $featured_products[] = (array)$p; }
+        }
+    }
+} catch (Exception $e) {
     error_log('Featured products error: ' . $e->getMessage());
-    $featured_products = [];
 }
 
-// If no featured products, fallback to regular products
 if (empty($featured_products)) {
     try {
-        $stmt = $pdo->prepare("
-            SELECT p.*, c.name as category_name 
-            FROM products p
-            LEFT JOIN categories c ON p.category_id = c.id
-            WHERE p.status = 'active' OR p.status IS NULL
-            ORDER BY p.created_at DESC
-            LIMIT 8
-        ");
-        $stmt->execute();
-        $featured_products = $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $cursor = $db->selectCollection('products')->find(
+            ['$or' => [['status' => 'active'], ['status' => null]]],
+            ['limit' => 8, 'sort' => ['created_at' => -1]]
+        );
+        foreach ($cursor as $p) { $featured_products[] = (array)$p; }
+    } catch (Exception $e) {
         error_log('Fallback products error: ' . $e->getMessage());
-        $featured_products = [];
     }
 }
 
-// ===== FETCH TESTIMONIALS =====
+$testimonials = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT * FROM testimonials 
-        WHERE status = 'active' 
-        ORDER BY display_order ASC, created_at DESC
-        LIMIT 10
-    ");
-    $stmt->execute();
-    $testimonials = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $cursor = $db->selectCollection('testimonials')->find(
+        ['status' => 'active'],
+        ['sort' => ['display_order' => 1, 'created_at' => -1], 'limit' => 10]
+    );
+    foreach ($cursor as $t) { $testimonials[] = (array)$t; }
+} catch (Exception $e) {
     error_log('Testimonials error: ' . $e->getMessage());
-    $testimonials = [];
 }
 
-// ===== FETCH CATEGORIES WITH PRODUCTS =====
+$categories = [];
 try {
-    $stmt = $pdo->query("SELECT * FROM categories ORDER BY name ASC");
-    $categories = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $cursor = $db->selectCollection('categories')->find([], ['sort' => ['name' => 1]]);
+    foreach ($cursor as $c) { $categories[] = (array)$c; }
+} catch (Exception $e) {
     error_log('Get categories error: ' . $e->getMessage());
-    $categories = [];
 }
 
-// Function to get products by category
+$categoryNameById = [];
+foreach ($categories as $c) {
+    $categoryNameById[(string)$c['_id']] = $c['name'];
+}
+
 function getProductsByCategory($category_id, $limit = 6) {
-    global $pdo;
+    global $db, $categoryNameById;
     try {
-        $stmt = $pdo->prepare("
-            SELECT p.*, c.name as category_name 
-            FROM products p
-            LEFT JOIN categories c ON p.category_id = c.id
-            WHERE p.category_id = ? AND (p.status = 'active' OR p.status IS NULL)
-            ORDER BY p.created_at DESC
-            LIMIT ?
-        ");
-        $stmt->execute([$category_id, $limit]);
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $cursor = $db->selectCollection('products')->find(
+            [
+                'category_id' => (string)$category_id,
+                '$or' => [['status' => 'active'], ['status' => null]],
+            ],
+            ['limit' => $limit, 'sort' => ['created_at' => -1]]
+        );
+        $out = [];
+        foreach ($cursor as $p) {
+            $arr = (array)$p;
+            $arr['id'] = (string)$p['_id'];
+            $arr['price'] = mongoPrice($p['price'] ?? 0);
+            $cid = (string)($p['category_id'] ?? '');
+            $arr['category_name'] = $categoryNameById[$cid] ?? 'Uncategorized';
+            $out[] = $arr;
+        }
+        return $out;
+    } catch (Exception $e) {
         error_log('Get products by category error: ' . $e->getMessage());
         return [];
     }
 }
 
-// Get products for each category and filter out empty ones
 $categoryProducts = [];
 $categoriesWithProducts = [];
 
 foreach ($categories as $category) {
-    $products = getProductsByCategory($category['id'], 6);
+    $catId = (string)$category['_id'];
+    $category['id'] = $catId;
+    $products = getProductsByCategory($catId, 6);
     if (!empty($products)) {
-        $categoryProducts[$category['id']] = $products;
+        $categoryProducts[$catId] = $products;
         $categoriesWithProducts[] = $category;
     }
 }
 
-// ===== FETCH WISHLIST IDS FOR LOGGED-IN USER =====
+foreach ($featured_products as &$fp) {
+    if (!isset($fp['id'])) $fp['id'] = (string)$fp['_id'];
+    $fp['price'] = mongoPrice($fp['price'] ?? 0);
+    $cid = (string)($fp['category_id'] ?? '');
+    $fp['category_name'] = $categoryNameById[$cid] ?? 'Uncategorized';
+}
+unset($fp);
+
 $wishlistIds = [];
 if ($isLoggedIn) {
     try {
-        $stmt = $pdo->prepare("SELECT product_id FROM wishlist WHERE user_id = ?");
-        $stmt->execute([$_SESSION['user_id']]);
-        $wishlistIds = array_column($stmt->fetchAll(), 'product_id');
-    } catch (PDOException $e) {
+        $cursor = $db->selectCollection('wishlist')->find(['user_id' => $_SESSION['user_id']]);
+        foreach ($cursor as $w) {
+            if (!empty($w['product_id'])) $wishlistIds[] = (string)$w['product_id'];
+        }
+    } catch (Exception $e) {
         error_log('Get wishlist error: ' . $e->getMessage());
         $wishlistIds = [];
     }
 }
 
-// ===== FETCH CART QUANTITIES FOR LOGGED-IN USER =====
-// Maps product_id => quantity in cart
 $cartQuantities = [];
 if ($isLoggedIn) {
     try {
-        $stmt = $pdo->prepare("SELECT product_id, quantity FROM cart WHERE user_id = ?");
-        $stmt->execute([$_SESSION['user_id']]);
-        foreach ($stmt->fetchAll() as $row) {
-            $cartQuantities[intval($row['product_id'])] = intval($row['quantity']);
+        $cursor = $db->selectCollection('cart')->find(['user_id' => $_SESSION['user_id']]);
+        foreach ($cursor as $c) {
+            $pid = (string)($c['product_id'] ?? '');
+            if ($pid !== '') {
+                $cartQuantities[$pid] = intval($c['quantity'] ?? 0);
+            }
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Get cart quantities error: ' . $e->getMessage());
         $cartQuantities = [];
     }
 }
 
-// ===== HANDLE TESTIMONIAL SUBMISSION =====
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action']) && $_POST['ajax_action'] === 'submit_testimonial') {
     header('Content-Type: application/json');
-    
+
     if (!$isLoggedIn) {
         echo json_encode(['success' => false, 'message' => 'Please login to submit a testimonial']);
         exit();
     }
-    
+
     $content = sanitize($_POST['content'] ?? '');
-    $rating = intval($_POST['rating'] ?? 5);
-    
+    $rating  = intval($_POST['rating'] ?? 5);
+
+    if ($rating < 1) $rating = 1;
+    if ($rating > 5) $rating = 5;
+
     if (empty($content)) {
         echo json_encode(['success' => false, 'message' => 'Please write your testimonial']);
         exit();
     }
-    
+
     if (strlen($content) < 10) {
         echo json_encode(['success' => false, 'message' => 'Testimonial must be at least 10 characters']);
         exit();
     }
-    
+
     try {
-        $stmt = $pdo->prepare("
-            INSERT INTO testimonials (customer_name, content, rating, status, display_order, created_at) 
-            VALUES (?, ?, ?, 'pending', 0, NOW())
-        ");
-        $stmt->execute([$userName, $content, $rating]);
-        
-        echo json_encode([
-            'success' => true, 
-            'message' => 'Thank you for your testimonial! It will be reviewed and published soon.'
+        $db->selectCollection('testimonials')->insertOne([
+            'customer_name' => $userName ?: 'Customer',
+            'user_id'       => $_SESSION['user_id'],
+            'content'       => $content,
+            'rating'        => $rating,
+            'status'        => 'pending',
+            'display_order' => 0,
+            'created_at'    => new MongoDB\BSON\UTCDateTime(),
         ]);
-    } catch (PDOException $e) {
+
+        echo json_encode([
+            'success' => true,
+            'message' => 'Thank you for your testimonial! It will be reviewed and published soon.',
+        ]);
+    } catch (Exception $e) {
         error_log('Testimonial submission error: ' . $e->getMessage());
         echo json_encode(['success' => false, 'message' => 'Database error. Please try again.']);
     }
     exit();
 }
-
-// ============================================
-// HELPER FUNCTIONS
-// ============================================
 
 function getSliderImageUrl($image_path) {
     if (empty($image_path)) {
@@ -215,9 +233,6 @@ function renderStars($rating) {
     return $html;
 }
 
-/**
- * Render a product card with wishlist heart + Add to Cart / In Cart + Plus button
- */
 function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant = 'featured') {
     $pid = $product['id'];
     $in_wishlist = in_array($pid, $wishlistIds);
@@ -228,77 +243,74 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
     $cardClass = $variant === 'featured' ? 'product-card' : 'category-product';
     $imgWrapClass = $variant === 'featured' ? 'image-container' : 'product-image-container';
     ?>
-    <div class="<?php echo $cardClass; ?>" data-product-id="<?php echo $pid; ?>">
+    <div class="<?php echo $cardClass; ?>" data-product-id="<?php echo htmlspecialchars($pid); ?>">
         <div class="<?php echo $imgWrapClass; ?>">
-            <!-- Wishlist heart (top-left) -->
             <button class="wishlist-btn <?php echo $in_wishlist ? 'active' : ''; ?>"
-                    data-product-id="<?php echo $pid; ?>"
+                    data-product-id="<?php echo htmlspecialchars($pid); ?>"
                     data-product-name="<?php echo htmlspecialchars($product['name']); ?>"
                     title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
                     aria-label="Toggle wishlist">
                 <i class="<?php echo $in_wishlist ? 'fas' : 'far'; ?> fa-heart"></i>
             </button>
-            
-            <a href="product.php?id=<?php echo $pid; ?>" class="product-link">
-                <img src="<?php echo htmlspecialchars(getProductImage($product['image'] ?? null, $product['image_url'] ?? null)); ?>" 
+
+            <a href="product.php?id=<?php echo urlencode($pid); ?>" class="product-link">
+                <img src="<?php echo htmlspecialchars(getProductImage($product['image'] ?? null, $product['image_url'] ?? null)); ?>"
                      alt="<?php echo htmlspecialchars($product['name']); ?>"
                      onerror="this.src='uploads/products/no-image.png'">
             </a>
-            
+
             <?php if ($is_cloudinary): ?>
                 <span class="cloudinary-badge"><i class="fas fa-cloud"></i> Cloud</span>
             <?php endif; ?>
         </div>
-        
+
         <?php if ($variant === 'featured'): ?>
             <span class="category"><?php echo htmlspecialchars($product['category_name'] ?? 'Uncategorized'); ?></span>
         <?php endif; ?>
-        
-        <a href="product.php?id=<?php echo $pid; ?>" class="product-link">
+
+        <a href="product.php?id=<?php echo urlencode($pid); ?>" class="product-link">
             <h3><?php echo htmlspecialchars($product['name']); ?></h3>
         </a>
-        
+
         <?php if ($variant === 'category'): ?>
             <p><?php echo htmlspecialchars(substr($product['description'] ?? '', 0, 50)); ?>...</p>
         <?php endif; ?>
-        
-        <div class="price">Ksh <?php echo number_format($product['price'], $variant === 'featured' ? 2 : 0); ?></div>
-        
+
+        <div class="price">Ksh <?php echo number_format(mongoPrice($product['price'] ?? 0), $variant === 'featured' ? 2 : 0); ?></div>
+
         <span class="stock-badge <?php echo $stock_val > 0 ? 'in-stock' : 'out-of-stock'; ?>">
             <?php echo $stock_val > 0 ? 'In Stock' : 'Out of Stock'; ?>
         </span>
-        
-        <!-- ===== ACTION ROW ===== -->
-        <div class="card-actions" data-product-id="<?php echo $pid; ?>">
+
+        <div class="card-actions" data-product-id="<?php echo htmlspecialchars($pid); ?>">
             <?php if ($stock_val <= 0): ?>
                 <button class="add-to-cart" disabled>
                     <i class="fas fa-times-circle"></i> Out of Stock
                 </button>
             <?php elseif ($in_cart): ?>
-                <!-- In-cart state: In Cart pill + Plus button -->
                 <span class="in-cart-pill" title="Item is in your cart">
                     <i class="fas fa-check-circle"></i>
                     In Cart
                     <span class="qty-badge"><?php echo $cart_qty; ?></span>
                 </span>
-                
+
                 <button type="button"
                         class="add-more-btn"
-                        data-product-id="<?php echo $pid; ?>"
+                        data-product-id="<?php echo htmlspecialchars($pid); ?>"
                         data-product-name="<?php echo htmlspecialchars($product['name']); ?>"
                         title="Add one more to cart">
                     <i class="fas fa-plus"></i>
                 </button>
             <?php else: ?>
-                <button class="add-to-cart" 
-                        data-product-id="<?php echo $pid; ?>"
+                <button class="add-to-cart"
+                        data-product-id="<?php echo htmlspecialchars($pid); ?>"
                         data-product-name="<?php echo htmlspecialchars($product['name']); ?>">
                     <i class="fas fa-shopping-cart"></i> Add to Cart
                 </button>
             <?php endif; ?>
-            
+
             <button class="add-to-wishlist-inline <?php echo $in_wishlist ? 'active' : ''; ?>"
-                    data-product-id="<?php echo $pid; ?>"
+                    data-product-id="<?php echo htmlspecialchars($pid); ?>"
                     data-product-name="<?php echo htmlspecialchars($product['name']); ?>"
                     title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
                     aria-label="Toggle wishlist">
@@ -319,7 +331,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
     <style>
-        /* Product Grid Styles */
         .product-grid,
         .category-products-grid {
             display: grid;
@@ -386,7 +397,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             z-index: 2;
         }
 
-        /* Top-left heart on the image */
         .wishlist-btn {
             position: absolute;
             top: 8px;
@@ -485,7 +495,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             color: #721c24;
         }
 
-        /* ===== ACTION ROW ===== */
         .card-actions {
             display: flex;
             gap: 8px;
@@ -532,7 +541,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             background: #dc3545;
         }
 
-        /* ===== IN-CART PILL + PLUS BUTTON ===== */
         .card-actions .in-cart-pill {
             background: #e8f5f0;
             color: #05573c;
@@ -600,7 +608,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             cursor: not-allowed;
         }
 
-        /* Icon-only wishlist button (square, pink border) */
         .card-actions .add-to-wishlist-inline {
             background: #fff;
             color: #e91e63;
@@ -646,7 +653,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             100% { transform: scale(1); }
         }
 
-        /* Category Section Styles */
         .category-section {
             margin-bottom: 40px;
         }
@@ -709,7 +715,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             margin-bottom: 10px;
         }
 
-        /* Testimonial Styles */
         .testimonials-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -786,7 +791,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             opacity: 0.3;
         }
 
-        /* Testimonial Form Styles */
         .testimonial-form-container {
             background: #f8f9fa;
             padding: 30px;
@@ -882,7 +886,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             cursor: not-allowed;
         }
 
-        /* Hero Slider Styles */
         .hero {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -1036,7 +1039,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             transform: scale(1.2);
         }
 
-        /* About Shop Section */
         .about-shop-section {
             background: #f8f9fa;
             padding: 40px;
@@ -1067,7 +1069,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             font-weight: 700;
         }
 
-        /* Responsive */
         @media (max-width: 992px) {
             .hero {
                 grid-template-columns: 1fr;
@@ -1148,7 +1149,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             }
         }
 
-        /* Toast notification */
         .toast {
             position: fixed;
             bottom: 20px;
@@ -1178,28 +1178,25 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
     <?php include "header.php"; ?>
     <?php include "sidebar.php"; ?>
 
-    <!-- Toast Notification -->
     <div id="toast" class="toast"></div>
 
-    <!-- Main Content -->
     <main>
-        <!-- Hero Section -->
         <section class="hero">
             <div class="about-shop">
                 <h1>About <span>WittyMart</span> Shop</h1>
                 <p>Welcome to WittyMart, your one-stop destination for smart shopping! At WittyMart, we believe in providing our customers with the best products at unbeatable prices. Our mission is to make shopping convenient, enjoyable, and rewarding for everyone.</p>
                 <p>We offer a wide range of products across various categories, including electronics, fashion, home & living, beauty & health, sports & outdoors, and much more. Whether you're looking for the latest gadgets, trendy apparel, or everyday essentials, we've got you covered.</p>
             </div>
-          
+
             <div class="hero-slider">
                 <div class="slides" id="heroSlides">
                     <?php if (!empty($slider_images)): ?>
                         <?php foreach ($slider_images as $index => $slide): ?>
                             <div class="slide" data-index="<?php echo $index; ?>">
-                                <img src="<?php echo htmlspecialchars(getSliderImageUrl($slide['image_path'])); ?>" 
-                                     alt="<?php echo htmlspecialchars($slide['title']); ?>">
+                                <img src="<?php echo htmlspecialchars(getSliderImageUrl($slide['image_path'] ?? '')); ?>"
+                                     alt="<?php echo htmlspecialchars($slide['title'] ?? ''); ?>">
                                 <div class="caption">
-                                    <h2><?php echo htmlspecialchars($slide['title']); ?></h2>
+                                    <h2><?php echo htmlspecialchars($slide['title'] ?? ''); ?></h2>
                                     <p><?php echo htmlspecialchars($slide['subtitle'] ?? ''); ?></p>
                                     <?php if (!empty($slide['link']) && !empty($slide['button_text'])): ?>
                                         <a href="<?php echo htmlspecialchars($slide['link']); ?>" class="slider-btn">
@@ -1233,13 +1230,13 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                         </div>
                     <?php endif; ?>
                 </div>
-                
+
                 <?php if (count($slider_images) > 1): ?>
                     <button class="slider-nav prev" onclick="prevSlide()">‹</button>
                     <button class="slider-nav next" onclick="nextSlide()">›</button>
                     <div class="slider-dots" id="sliderDots">
                         <?php foreach ($slider_images as $index => $slide): ?>
-                            <button class="slider-dot <?php echo $index === 0 ? 'active' : ''; ?>" 
+                            <button class="slider-dot <?php echo $index === 0 ? 'active' : ''; ?>"
                                     onclick="goToSlide(<?php echo $index; ?>)"></button>
                         <?php endforeach; ?>
                     </div>
@@ -1247,10 +1244,9 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             </div>
         </section>
 
-        <!-- Featured Products -->
         <section>
             <h2>Featured <span>Products</span></h2>
-            
+
             <?php if (!empty($featured_products)): ?>
                 <div class="product-grid">
                     <?php foreach ($featured_products as $product): ?>
@@ -1266,36 +1262,35 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             <?php endif; ?>
         </section>
 
-        <!-- Categories Section -->
         <section>
             <h2>Shop by <span>Categories</span></h2>
-            
+
             <?php if (!empty($categoriesWithProducts)): ?>
                 <?php foreach ($categoriesWithProducts as $category): ?>
-                    <?php 
+                    <?php
                     $products = $categoryProducts[$category['id']] ?? [];
                     $category_slug = strtolower(str_replace(' ', '-', $category['name']));
                     ?>
                     <div class="category-section">
                         <h2>
-                            <i class="fas fa-tag"></i> 
+                            <i class="fas fa-tag"></i>
                             <?php echo htmlspecialchars($category['name']); ?>
                         </h2>
-                        
+
                         <div class="category-products-grid">
                             <?php foreach ($products as $product): ?>
                                 <?php renderHomeProductCard($product, $wishlistIds, $cartQuantities, 'category'); ?>
                             <?php endforeach; ?>
                         </div>
-                        
+
                         <?php if (count($products) >= 6): ?>
                             <div class="linker">
-                                <a href="category.php?slug=<?php echo $category_slug; ?>&id=<?php echo $category['id']; ?>" class="linkerbtn">
+                                <a href="category.php?slug=<?php echo urlencode($category_slug); ?>&id=<?php echo urlencode($category['id']); ?>" class="linkerbtn">
                                     See More <i class="fas fa-arrow-right"></i>
                                 </a>
                             </div>
                         <?php endif; ?>
-                        
+
                         <hr class="divider">
                     </div>
                 <?php endforeach; ?>
@@ -1308,7 +1303,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             <?php endif; ?>
         </section>
 
-        <!-- About Section -->
         <section class="about-shop-section">
             <h2>Why Choose <span>WittyMart</span>?</h2>
             <p>We offer a wide range of products across various categories, including electronics, fashion, home & living, beauty & health, sports & outdoors, and much more. Whether you're looking for the latest gadgets, trendy apparel, or everyday essentials, we've got you covered.</p>
@@ -1322,31 +1316,30 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             <p>Join thousands of satisfied customers who have made WittyMart their preferred shopping destination. Shop smart, shop WittyMart!</p>
         </section>
 
-        <!-- Testimonials -->
         <section class="testimonials-slider">
             <h2>What Our <span>Customers Say</span></h2>
-            
+
             <?php if (!empty($testimonials)): ?>
                 <div class="testimonials-grid">
                     <?php foreach ($testimonials as $testimonial): ?>
                         <div class="testimonial-card">
                             <blockquote>
-                                <p>"<?php echo htmlspecialchars($testimonial['content']); ?>"</p>
+                                <p>"<?php echo htmlspecialchars($testimonial['content'] ?? ''); ?>"</p>
                             </blockquote>
                             <div class="customer-info">
                                 <div class="customer-avatar">
-                                    <?php 
-                                    $name = $testimonial['customer_name'];
+                                    <?php
+                                    $name = $testimonial['customer_name'] ?? 'Customer';
                                     $initials = '';
                                     $words = explode(' ', $name);
                                     foreach ($words as $word) {
                                         $initials .= strtoupper(substr($word, 0, 1));
                                     }
-                                    echo substr($initials, 0, 2);
+                                    echo htmlspecialchars(substr($initials, 0, 2));
                                     ?>
                                 </div>
                                 <div>
-                                    <div class="customer-name"><?php echo htmlspecialchars($testimonial['customer_name']); ?></div>
+                                    <div class="customer-name"><?php echo htmlspecialchars($name); ?></div>
                                     <div class="customer-stars">
                                         <?php echo renderStars($testimonial['rating'] ?? 5); ?>
                                     </div>
@@ -1367,7 +1360,7 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                 <div class="testimonial-form-container">
                     <h3><i class="fas fa-pen"></i> Share Your Experience</h3>
                     <p style="color: #666; margin-bottom: 15px;">We'd love to hear about your experience with WittyMart!</p>
-                    
+
                     <form id="testimonialForm">
                         <div class="rating-select">
                             <label>Your Rating</label>
@@ -1381,12 +1374,12 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                             <input type="hidden" id="ratingValue" name="rating" value="5">
                             <span style="font-size: 14px; color: #888;">Selected: <span id="ratingDisplay">5</span> stars</span>
                         </div>
-                        
+
                         <div class="form-group">
                             <label for="testimonialContent">Your Testimonial</label>
                             <textarea id="testimonialContent" name="content" placeholder="Write your testimonial here..." required minlength="10"></textarea>
                         </div>
-                        
+
                         <button type="submit" class="btn-submit" id="submitTestimonial">
                             <i class="fas fa-paper-plane"></i> Submit Testimonial
                         </button>
@@ -1396,25 +1389,19 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             <?php else: ?>
                 <div style="text-align: center; margin-top: 30px; padding: 20px; background: #f8f9fa; border-radius: 8px;">
                     <p style="margin: 0;">
-                        <i class="fas fa-lock" style="color: #888;"></i> 
+                        <i class="fas fa-lock" style="color: #888;"></i>
                         <a href="home.php" style="color: #05573c; font-weight: 600;">Login</a> to share your experience
                     </p>
                 </div>
             <?php endif; ?>
         </section>
     </main>
-    
+
     <?php include "footer.php"; ?>
-    
+
 <script>
-    // ============================================
-    // CONFIG
-    // ============================================
     const isLoggedIn = <?php echo $isLoggedIn ? 'true' : 'false'; ?>;
 
-    // ============================================
-    // TOAST NOTIFICATION
-    // ============================================
     function showToast(message, type = 'success') {
         const toast = document.getElementById('toast');
         toast.textContent = message;
@@ -1424,13 +1411,10 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         setTimeout(() => toast.classList.remove('show'), 3000);
     }
 
-    // ============================================
-    // STAR RATING
-    // ============================================
     function setRating(value) {
         document.getElementById('ratingValue').value = value;
         document.getElementById('ratingDisplay').textContent = value;
-        
+
         const stars = document.querySelectorAll('#starRating i');
         stars.forEach(star => {
             const starValue = parseInt(star.dataset.value);
@@ -1444,32 +1428,22 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         });
     }
 
-    // ============================================
-    // HELPER: Update header cart badge
-    // ============================================
     function updateCartBadge(count) {
         if (count === undefined) return;
         const badge = document.querySelector('.cart-badge-sm, .cart-badge');
         if (badge) badge.textContent = count;
     }
 
-    // ============================================
-    // HELPER: Swap Add to Cart → In Cart + Plus button
-    // ============================================
     function switchCardToInCart(actionsRow, qty) {
         const productId = actionsRow.dataset.productId;
-        const productName = actionsRow.querySelector('.add-to-cart')?.dataset.productName 
-                          || actionsRow.querySelector('.add-more-btn')?.dataset.productName 
+        const productName = actionsRow.querySelector('.add-to-cart')?.dataset.productName
+                          || actionsRow.querySelector('.add-more-btn')?.dataset.productName
                           || '';
-        
-        // Replace the whole action row's content, keeping wishlist button at the end
+
         const wishlistBtn = actionsRow.querySelector('.add-to-wishlist-inline');
-        
-        // Remove the add-to-cart button
         const addBtn = actionsRow.querySelector('.add-to-cart');
         if (addBtn) addBtn.remove();
-        
-        // Build new HTML for the in-cart pill + plus button
+
         const html = `
             <span class="in-cart-pill" title="Item is in your cart">
                 <i class="fas fa-check-circle"></i>
@@ -1484,47 +1458,42 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                 <i class="fas fa-plus"></i>
             </button>
         `;
-        
-        // Insert before wishlist button
+
         if (wishlistBtn) {
             wishlistBtn.insertAdjacentHTML('beforebegin', html);
         } else {
             actionsRow.insertAdjacentHTML('afterbegin', html);
         }
-        
-        // Attach handler
+
         attachAddMoreHandler(actionsRow.querySelector('.add-more-btn'));
     }
 
-    // ============================================
-    // ADD TO CART (grid cards)
-    // ============================================
     document.querySelectorAll('.card-actions .add-to-cart').forEach(button => {
         button.addEventListener('click', function(e) {
             e.preventDefault();
             e.stopPropagation();
-            
+
             if (this.disabled) return;
-            
+
             if (!isLoggedIn) {
                 showToast('Please login to add items to your cart', 'info');
                 setTimeout(() => window.location.href = 'home.php', 1500);
                 return;
             }
-            
+
             const productId = this.dataset.productId;
             const productName = this.dataset.productName;
             const actionsRow = this.closest('.card-actions');
             const originalText = this.innerHTML;
-            
+
             this.disabled = true;
             this.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Adding...';
-            
+
             const formData = new FormData();
             formData.append('ajax_action', 'add_to_cart');
             formData.append('product_id', productId);
             formData.append('quantity', 1);
-            
+
             fetch('cart.php', { method: 'POST', body: formData })
                 .then(response => response.json())
                 .then(data => {
@@ -1532,10 +1501,9 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                         this.innerHTML = '<i class="fas fa-check"></i> Added!';
                         this.classList.add('added');
                         showToast(productName + ' added to cart!', 'success');
-                        
+
                         updateCartBadge(data.cart_count);
-                        
-                        // Swap to in-cart state after brief pause
+
                         setTimeout(() => {
                             switchCardToInCart(actionsRow, 1);
                         }, 700);
@@ -1554,51 +1522,47 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         });
     });
 
-    // ============================================
-    // "+" BUTTON (add one more to cart)
-    // ============================================
     function attachAddMoreHandler(btn) {
         if (!btn) return;
-        
+
         btn.addEventListener('click', function(e) {
             e.preventDefault();
             e.stopPropagation();
-            
+
             if (this.disabled) return;
-            
+
             if (!isLoggedIn) {
                 showToast('Please login to add items to your cart', 'info');
                 setTimeout(() => window.location.href = 'home.php', 1500);
                 return;
             }
-            
+
             const productId = this.dataset.productId;
             const productName = this.dataset.productName;
             const actionsRow = this.closest('.card-actions');
             const originalHTML = this.innerHTML;
-            
+
             this.disabled = true;
             this.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-            
+
             const formData = new FormData();
             formData.append('ajax_action', 'add_to_cart');
             formData.append('product_id', productId);
             formData.append('quantity', 1);
-            
+
             fetch('cart.php', { method: 'POST', body: formData })
                 .then(response => response.json())
                 .then(data => {
                     this.disabled = false;
                     this.innerHTML = originalHTML;
-                    
+
                     if (data.success) {
-                        // Update qty badge in the pill
                         const pill = actionsRow.querySelector('.in-cart-pill .qty-badge');
                         if (pill) {
                             const current = parseInt(pill.textContent) || 0;
                             pill.textContent = current + 1;
                         }
-                        
+
                         updateCartBadge(data.cart_count);
                         showToast('1 more ' + productName + ' added to cart', 'success');
                     } else {
@@ -1613,39 +1577,35 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                 });
         });
     }
-    
-    // Attach handler to any existing + buttons rendered server-side
+
     document.querySelectorAll('.card-actions .add-more-btn').forEach(attachAddMoreHandler);
 
-    // ============================================
-    // TESTIMONIAL SUBMISSION
-    // ============================================
     document.addEventListener('DOMContentLoaded', function() {
         const testimonialForm = document.getElementById('testimonialForm');
         if (testimonialForm) {
             testimonialForm.addEventListener('submit', function(e) {
                 e.preventDefault();
-                
+
                 const content = document.getElementById('testimonialContent');
                 const submitBtn = document.getElementById('submitTestimonial');
                 const messageDiv = document.getElementById('testimonialMessage');
                 const rating = document.getElementById('ratingValue').value;
-                
+
                 if (content.value.trim().length < 10) {
                     messageDiv.style.display = 'block';
                     messageDiv.style.color = '#dc3545';
                     messageDiv.textContent = 'Please write at least 10 characters.';
                     return;
                 }
-                
+
                 submitBtn.disabled = true;
                 submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Submitting...';
-                
+
                 const formData = new FormData();
                 formData.append('ajax_action', 'submit_testimonial');
                 formData.append('content', content.value.trim());
                 formData.append('rating', rating);
-                
+
                 fetch('index.php', {
                     method: 'POST',
                     body: formData
@@ -1679,54 +1639,51 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
             });
         }
 
-        // ============================================
-        // TOGGLE WISHLIST (heart icons)
-        // ============================================
         function toggleWishlist(btn) {
             const productId = btn.dataset.productId;
             const productName = btn.dataset.productName;
             const wrapper = btn.closest('.product-card, .category-product');
             if (!wrapper) return;
-            
+
             if (!isLoggedIn) {
                 showToast('Please login to use your wishlist', 'info');
                 setTimeout(() => window.location.href = 'home.php', 1500);
                 return;
             }
-            
+
             const heartBtn = wrapper.querySelector('.wishlist-btn');
             const inlineBtn = wrapper.querySelector('.add-to-wishlist-inline');
-            
+
             if (heartBtn) heartBtn.classList.add('loading');
             if (inlineBtn) inlineBtn.disabled = true;
-            
+
             const formData = new FormData();
             formData.append('ajax_action', 'toggle_wishlist');
             formData.append('product_id', productId);
-            
+
             fetch('wishlist.php', { method: 'POST', body: formData })
                 .then(response => response.json())
                 .then(data => {
                     if (data.success) {
                         const added = data.added;
-                        
+
                         if (heartBtn) {
                             heartBtn.classList.toggle('active', added);
                             heartBtn.querySelector('i').className = added ? 'fas fa-heart' : 'far fa-heart';
                             heartBtn.title = added ? 'Remove from wishlist' : 'Add to wishlist';
                         }
-                        
+
                         if (inlineBtn) {
                             inlineBtn.classList.toggle('active', added);
                             inlineBtn.querySelector('i').className = added ? 'fas fa-heart' : 'far fa-heart';
                             inlineBtn.title = added ? 'Remove from wishlist' : 'Add to wishlist';
                         }
-                        
+
                         showToast(
                             added ? productName + ' added to wishlist' : productName + ' removed from wishlist',
                             added ? 'success' : 'info'
                         );
-                        
+
                         if (data.wishlist_count !== undefined) {
                             const badge = document.querySelector('.wishlist-badge, .wishlist-count');
                             if (badge) badge.textContent = data.wishlist_count;
@@ -1743,7 +1700,7 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                     if (inlineBtn) inlineBtn.disabled = false;
                 });
         }
-        
+
         document.querySelectorAll('.wishlist-btn, .add-to-wishlist-inline').forEach(btn => {
             btn.addEventListener('click', function(e) {
                 e.preventDefault();
@@ -1753,9 +1710,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         });
     });
 
-    // ============================================
-    // HERO SLIDER
-    // ============================================
     let currentSlide = 0;
     const slides = document.querySelectorAll('#heroSlides .slide');
     const totalSlides = slides.length;
@@ -1764,13 +1718,13 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
     function showSlide(index) {
         if (index >= totalSlides) currentSlide = 0;
         if (index < 0) currentSlide = totalSlides - 1;
-        
+
         const offset = -currentSlide * 100;
         const slider = document.getElementById('heroSlides');
         if (slider) {
             slider.style.transform = `translateX(${offset}%)`;
         }
-        
+
         document.querySelectorAll('.slider-dot').forEach((dot, i) => {
             dot.classList.toggle('active', i === currentSlide);
         });
@@ -1813,7 +1767,7 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         sliderContainer.addEventListener('mouseenter', () => {
             clearInterval(autoSlideInterval);
         });
-        
+
         sliderContainer.addEventListener('mouseleave', () => {
             if (totalSlides > 1) {
                 autoSlideInterval = setInterval(nextSlide, 5000);
@@ -1829,7 +1783,7 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         sliderElement.addEventListener('touchstart', (e) => {
             touchStartX = e.changedTouches[0].screenX;
         }, { passive: true });
-        
+
         sliderElement.addEventListener('touchend', (e) => {
             touchEndX = e.changedTouches[0].screenX;
             const diff = touchStartX - touchEndX;
