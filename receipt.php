@@ -1,7 +1,4 @@
 <?php
-// ============================================
-// WITTYMART RECEIPT 
-// ============================================
 require_once 'includes/config.php';
 
 if (!isset($_SESSION['user_id'])) {
@@ -17,24 +14,22 @@ if ($order_number === '') {
     exit('Missing order number');
 }
 
-// Fetch order (only if it belongs to this user)
 $order = null;
 $items = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT * FROM orders
-        WHERE order_number = ? AND user_id = ?
-        LIMIT 1
-    ");
-    $stmt->execute([$order_number, $user_id]);
-    $order = $stmt->fetch(PDO::FETCH_ASSOC);
+    $order = $db->selectCollection('orders')->findOne([
+        'order_number' => $order_number,
+        'user_id'      => $user_id,
+    ]);
 
     if ($order) {
-        $stmt = $pdo->prepare("SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC");
-        $stmt->execute([$order['id']]);
-        $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $cursor = $db->selectCollection('order_items')->find(
+            ['order_id' => (string)$order['_id']],
+            ['sort' => ['_id' => 1]]
+        );
+        foreach ($cursor as $it) { $items[] = (array)$it; }
     }
-} catch (PDOException $e) {
+} catch (Exception $e) {
     error_log('Receipt fetch error: ' . $e->getMessage());
 }
 
@@ -43,30 +38,35 @@ if (!$order) {
     exit('Order not found');
 }
 
-// Only allow receipts for orders that have a payment reference (i.e. paid)
-$isPaid = ($order['payment_status'] === 'paid');
+$isPaid = (($order['payment_status'] ?? '') === 'paid');
 
 $siteName    = 'WittyMart';
 $siteEmail   = 'wittyhighbrowtechnologies@gmail.com';
 $sitePhone   = '+254 768 374 497';
 $siteAddress = 'WittyMart HQ, Nairobi CBD, Kenya';
 
-// ============================================
-// LOGO    
-// ============================================
 $siteUrl  = 'https://wittymart.onrender.com';
-$logoPath = 'images/wittymart-logo.png'; 
+$logoPath = 'images/wittymart-logo.png';
 $logoUrl  = rtrim($siteUrl, '/') . '/' . ltrim($logoPath, '/');
 
-// Compute totals
 $subtotal = 0;
-foreach ($items as $it) $subtotal += (float)$it['total'];
+foreach ($items as $it) $subtotal += (float)($it['total'] ?? 0);
+
 $shipping = (float)($order['shipping_fee'] ?? 0);
 $coupon   = (float)($order['coupon_discount'] ?? 0);
-$grand    = (float)$order['total'];
+$grand    = (float)($order['total'] ?? 0);
 
-$receiptNumber = $order['mpesa_receipt'] ?: ($order['payment_reference'] ?: $order['order_number']);
-$paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at'];
+$receiptNumber = $order['mpesa_receipt']
+    ?? ($order['payment_reference'] ?? ($order['order_number'] ?? ''));
+
+$paidAtRaw = $order['paid_at'] ?? ($order['updated_at'] ?? ($order['created_at'] ?? null));
+if ($paidAtRaw instanceof MongoDB\BSON\UTCDateTime) {
+    $paidAt = $paidAtRaw->toDateTime()->format('d M Y, H:i');
+} elseif ($paidAtRaw) {
+    $paidAt = date('d M Y, H:i', strtotime((string)$paidAtRaw));
+} else {
+    $paidAt = '';
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -96,9 +96,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         padding: 30px 16px 60px;
     }
 
-    /* ============================================
-       ACTION BAR (hidden on print)
-       ============================================ */
     .actions {
         max-width: 780px;
         margin: 0 auto 16px;
@@ -122,21 +119,11 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         font-family: inherit;
         transition: all 0.15s ease;
     }
-    .btn-primary {
-        background: var(--brand);
-        color: #fff;
-    }
+    .btn-primary { background: var(--brand); color: #fff; }
     .btn-primary:hover { background: var(--brand-dark); }
-    .btn-outline {
-        background: #fff;
-        color: var(--text);
-        border: 1.5px solid var(--border);
-    }
+    .btn-outline { background: #fff; color: var(--text); border: 1.5px solid var(--border); }
     .btn-outline:hover { border-color: var(--brand); color: var(--brand); }
 
-    /* ============================================
-       RECEIPT CARD
-       ============================================ */
     .receipt {
         max-width: 780px;
         margin: 0 auto;
@@ -147,7 +134,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         position: relative;
     }
 
-    /* Top brand header */
     .r-header {
         background: linear-gradient(135deg, var(--brand) 0%, #0a7a54 100%);
         color: #fff;
@@ -158,15 +144,8 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         gap: 20px;
         flex-wrap: wrap;
     }
-    .r-header .brand {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-    }
+    .r-header .brand { display: flex; align-items: center; gap: 14px; }
 
-    /* ============================================
-       LOGO — wittymart-logo.png
-       ============================================ */
     .r-header .brand .logo {
         width: 56px;
         height: 56px;
@@ -187,19 +166,8 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         display: block;
     }
 
-    .r-header .brand h1 {
-        font-size: 22px;
-        font-weight: 800;
-        letter-spacing: 0.3px;
-        line-height: 1.1;
-    }
-    .r-header .brand small {
-        display: block;
-        font-size: 12px;
-        opacity: 0.85;
-        font-weight: 500;
-        margin-top: 3px;
-    }
+    .r-header .brand h1 { font-size: 22px; font-weight: 800; letter-spacing: 0.3px; line-height: 1.1; }
+    .r-header .brand small { display: block; font-size: 12px; opacity: 0.85; font-weight: 500; margin-top: 3px; }
     .r-header .status-badge {
         display: inline-flex;
         align-items: center;
@@ -216,7 +184,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
     .r-header .status-badge.paid { background: #ffffff; color: var(--brand); border-color: #fff; }
     .r-header .status-badge.unpaid { background: #fef3c7; color: #92400e; border-color: #fde68a; }
 
-    /* Meta row: receipt no + date */
     .r-meta {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -242,7 +209,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         word-break: break-all;
     }
 
-    /* Two-column details: billed to / paid with */
     .r-details {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -258,23 +224,12 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         font-weight: 700;
         margin-bottom: 10px;
     }
-    .r-details .line {
-        font-size: 14px;
-        color: var(--text);
-        line-height: 1.65;
-    }
+    .r-details .line { font-size: 14px; color: var(--text); line-height: 1.65; }
     .r-details .line strong { font-weight: 700; }
     .r-details .line .muted { color: var(--muted); font-size: 13px; }
 
-    /* Items table */
-    .r-items {
-        padding: 8px 34px 0;
-    }
-    .r-items table {
-        width: 100%;
-        border-collapse: collapse;
-        margin: 16px 0 8px;
-    }
+    .r-items { padding: 8px 34px 0; }
+    .r-items table { width: 100%; border-collapse: collapse; margin: 16px 0 8px; }
     .r-items thead th {
         text-align: left;
         font-size: 11px;
@@ -305,16 +260,8 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
     }
     .r-items tbody tr:last-child td { border-bottom: none; }
 
-    /* Totals block */
-    .r-totals {
-        padding: 12px 34px 30px;
-        display: flex;
-        justify-content: flex-end;
-    }
-    .r-totals .totals {
-        width: 100%;
-        max-width: 340px;
-    }
+    .r-totals { padding: 12px 34px 30px; display: flex; justify-content: flex-end; }
+    .r-totals .totals { width: 100%; max-width: 340px; }
     .r-totals .row {
         display: flex;
         justify-content: space-between;
@@ -333,7 +280,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
     }
     .r-totals .row.grand span:last-child { font-variant-numeric: tabular-nums; }
 
-    /* Confirmation stamp */
     .r-stamp {
         margin: 0 34px 24px;
         padding: 14px 18px;
@@ -349,7 +295,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
     .r-stamp i { font-size: 20px; color: var(--brand); }
     .r-stamp strong { display: block; font-size: 14px; margin-bottom: 2px; }
 
-    /* Footer */
     .r-footer {
         background: #fafbfc;
         border-top: 1px solid var(--border);
@@ -368,18 +313,11 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         margin-bottom: 6px;
     }
 
-    /* ============================================
-       PRINT STYLES
-       ============================================ */
     @media print {
         @page { margin: 12mm; size: A4; }
         body { background: #fff; padding: 0; }
         .actions { display: none !important; }
-        .receipt {
-            box-shadow: none;
-            border-radius: 0;
-            max-width: 100%;
-        }
+        .receipt { box-shadow: none; border-radius: 0; max-width: 100%; }
         .r-header {
             background: var(--brand) !important;
             -webkit-print-color-adjust: exact;
@@ -396,9 +334,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         .r-items tbody tr { page-break-inside: avoid; }
     }
 
-    /* ============================================
-       MOBILE
-       ============================================ */
     @media (max-width: 640px) {
         .r-header { padding: 22px; }
         .r-header .brand h1 { font-size: 18px; }
@@ -427,13 +362,9 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
 
     <div class="receipt">
 
-        <!-- Header -->
         <div class="r-header">
             <div class="brand">
 
-                <!-- ============================================
-                     LOGO — wittymart-logo.png 
-                     ============================================ -->
                 <div class="logo">
                     <img src="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES); ?>"
                          alt="<?php echo htmlspecialchars($siteName); ?> logo"
@@ -447,11 +378,10 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
             </div>
             <div class="status-badge <?php echo $isPaid ? 'paid' : 'unpaid'; ?>">
                 <i class="fas <?php echo $isPaid ? 'fa-check-circle' : 'fa-clock'; ?>"></i>
-                <?php echo $isPaid ? 'Paid' : strtoupper(htmlspecialchars($order['payment_status'])); ?>
+                <?php echo $isPaid ? 'Paid' : strtoupper(htmlspecialchars($order['payment_status'] ?? 'pending')); ?>
             </div>
         </div>
 
-        <!-- Meta: receipt #, date -->
         <div class="r-meta">
             <div class="cell">
                 <label>Receipt Number</label>
@@ -459,18 +389,15 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
             </div>
             <div class="cell">
                 <label>Date Paid</label>
-                <div class="value">
-                    <?php echo htmlspecialchars(date('d M Y, H:i', strtotime($paidAt))); ?>
-                </div>
+                <div class="value"><?php echo htmlspecialchars($paidAt); ?></div>
             </div>
         </div>
 
-        <!-- Billed to / Payment method -->
         <div class="r-details">
             <div>
                 <h3><i class="fas fa-user"></i> Billed To</h3>
                 <div class="line">
-                    <strong><?php echo htmlspecialchars($order['delivery_recipient'] ?: ($user['name'] ?? 'Customer')); ?></strong><br>
+                    <strong><?php echo htmlspecialchars($order['delivery_recipient'] ?? 'Customer'); ?></strong><br>
                     <?php if (!empty($order['delivery_phone'])): ?>
                         <span class="muted"><?php echo htmlspecialchars($order['delivery_phone']); ?></span><br>
                     <?php endif; ?>
@@ -494,12 +421,11 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
                     <?php if (!empty($order['mpesa_phone'])): ?>
                         <span class="muted">Phone: <?php echo htmlspecialchars($order['mpesa_phone']); ?></span><br>
                     <?php endif; ?>
-                    <span class="muted">Order #<?php echo htmlspecialchars($order['order_number']); ?></span>
+                    <span class="muted">Order #<?php echo htmlspecialchars($order['order_number'] ?? ''); ?></span>
                 </div>
             </div>
         </div>
 
-        <!-- Items -->
         <div class="r-items">
             <table>
                 <thead>
@@ -513,20 +439,19 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
                     <?php foreach ($items as $it): ?>
                         <tr>
                             <td class="item-name">
-                                <?php echo htmlspecialchars($it['product_name']); ?>
+                                <?php echo htmlspecialchars($it['product_name'] ?? ''); ?>
                                 <?php if (!empty($it['price'])): ?>
                                     <small>Unit: Ksh <?php echo number_format((float)$it['price'], 0); ?></small>
                                 <?php endif; ?>
                             </td>
-                            <td class="qty"><?php echo (int)$it['quantity']; ?></td>
-                            <td class="amount">Ksh <?php echo number_format((float)$it['total'], 0); ?></td>
+                            <td class="qty"><?php echo (int)($it['quantity'] ?? 0); ?></td>
+                            <td class="amount">Ksh <?php echo number_format((float)($it['total'] ?? 0), 0); ?></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
 
-        <!-- Totals -->
         <div class="r-totals">
             <div class="totals">
                 <div class="row">
@@ -550,7 +475,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
             </div>
         </div>
 
-        <!-- Confirmation stamp -->
         <?php if ($isPaid): ?>
         <div class="r-stamp">
             <i class="fas fa-check-circle"></i>
@@ -569,7 +493,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
         </div>
         <?php endif; ?>
 
-        <!-- Footer -->
         <div class="r-footer">
             <span class="thanks">Thank you for shopping with <?php echo htmlspecialchars($siteName); ?>!</span>
             <strong><?php echo htmlspecialchars($siteName); ?></strong> &middot;
@@ -581,7 +504,6 @@ $paidAt        = $order['paid_at'] ?? $order['updated_at'] ?? $order['created_at
     </div>
 
     <script>
-        // Auto-open the print dialog when opened with ?print=1
         if (new URLSearchParams(location.search).get('print') === '1') {
             window.addEventListener('load', function () { setTimeout(() => window.print(), 300); });
         }
