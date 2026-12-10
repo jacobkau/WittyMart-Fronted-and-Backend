@@ -7,6 +7,8 @@ RUN apt-get update && apt-get install -y \
     libfreetype6-dev \
     libonig-dev \
     libxml2-dev \
+    libssl-dev \
+    pkg-config \
     zip \
     unzip \
     git \
@@ -15,7 +17,6 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Install PHP extensions
-# Note: pdo_pgsql removed; mongodb added via PECL below
 RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install \
     pdo_mysql \
@@ -25,11 +26,11 @@ RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
     bcmath \
     gd
 
-# Install the MongoDB PHP extension (required by mongodb/mongodb)
-RUN pecl install mongodb-1.21.5 \
+# Install the MongoDB PHP extension with SSL support enabled
+RUN pecl install --configureoptions='with-mongodb-ssl="openssl"' mongodb-1.21.5 \
     && docker-php-ext-enable mongodb
 
-# Verify the extension is loaded (fails the build early if something is wrong)
+# Verify the extension is loaded
 RUN php -m | grep -i mongodb
 
 # Install Composer
