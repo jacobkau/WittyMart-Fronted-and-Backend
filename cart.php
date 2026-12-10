@@ -20,28 +20,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'get_car
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
     header('Content-Type: application/json');
     $response = ['success' => false, 'message' => 'Invalid action'];
-    
+
     try {
         switch ($_POST['ajax_action']) {
 
             case 'add_to_cart':
-                $product_id = intval($_POST['product_id'] ?? 0);
+                $product_id = $_POST['product_id'] ?? '';
                 $quantity   = max(1, intval($_POST['quantity'] ?? 1));
                 if (!$product_id) { $response = ['success'=>false,'message'=>'Invalid product']; break; }
-                $stmt = $pdo->prepare("SELECT id, stock FROM products WHERE id = ?");
-                $stmt->execute([$product_id]);
-                $product = $stmt->fetch();
+
+                try {
+                    $product = $db->selectCollection('products')->findOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($product_id)]
+                    );
+                } catch (Exception $e) {
+                    $response = ['success'=>false,'message'=>'Product not found']; break;
+                }
+
                 if (!$product) { $response = ['success'=>false,'message'=>'Product not found']; break; }
-                if ($product['stock'] <= 0) { $response = ['success'=>false,'message'=>'Out of stock']; break; }
-                $stmt = $pdo->prepare("SELECT id, quantity FROM cart WHERE user_id = ? AND product_id = ?");
-                $stmt->execute([$user_id, $product_id]);
-                $existing = $stmt->fetch();
+                if ((int)($product['stock'] ?? 0) <= 0) { $response = ['success'=>false,'message'=>'Out of stock']; break; }
+
+                $cart = $db->selectCollection('cart');
+                $existing = $cart->findOne([
+                    'user_id'    => $user_id,
+                    'product_id' => $product_id
+                ]);
+
                 if ($existing) {
-                    $stmt = $pdo->prepare("UPDATE cart SET quantity = ? WHERE id = ?");
-                    $stmt->execute([$existing['quantity'] + $quantity, $existing['id']]);
+                    $cart->updateOne(
+                        ['_id' => $existing['_id']],
+                        ['$inc' => ['quantity' => $quantity]]
+                    );
                 } else {
-                    $stmt = $pdo->prepare("INSERT INTO cart (user_id, product_id, quantity) VALUES (?, ?, ?)");
-                    $stmt->execute([$user_id, $product_id, $quantity]);
+                    $cart->insertOne([
+                        'user_id'    => $user_id,
+                        'product_id' => $product_id,
+                        'quantity'   => $quantity,
+                        'created_at' => new MongoDB\BSON\UTCDateTime()
+                    ]);
                 }
                 $response = ['success'=>true, 'message'=>'Added to cart', 'cart_count'=>getCartCount()];
                 break;
@@ -51,53 +67,68 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                 break;
 
             case 'update_cart_quantity':
-                $product_id = intval($_POST['product_id'] ?? 0);
+                $product_id = $_POST['product_id'] ?? '';
                 $quantity   = intval($_POST['quantity'] ?? 1);
                 if (!$product_id) { $response = ['success'=>false,'message'=>'Invalid product']; break; }
+
+                $cart = $db->selectCollection('cart');
                 if ($quantity <= 0) {
-                    $stmt = $pdo->prepare("DELETE FROM cart WHERE user_id = ? AND product_id = ?");
-                    $stmt->execute([$user_id, $product_id]);
+                    $cart->deleteOne(['user_id' => $user_id, 'product_id' => $product_id]);
                 } else {
-                    $stmt = $pdo->prepare("SELECT id FROM cart WHERE user_id = ? AND product_id = ?");
-                    $stmt->execute([$user_id, $product_id]);
-                    if ($stmt->fetch()) {
-                        $stmt = $pdo->prepare("UPDATE cart SET quantity = ? WHERE user_id = ? AND product_id = ?");
-                        $stmt->execute([$quantity, $user_id, $product_id]);
+                    $existing = $cart->findOne(['user_id' => $user_id, 'product_id' => $product_id]);
+                    if ($existing) {
+                        $cart->updateOne(
+                            ['_id' => $existing['_id']],
+                            ['$set' => ['quantity' => $quantity]]
+                        );
                     } else {
-                        $stmt = $pdo->prepare("INSERT INTO cart (user_id, product_id, quantity) VALUES (?, ?, ?)");
-                        $stmt->execute([$user_id, $product_id, $quantity]);
+                        $cart->insertOne([
+                            'user_id'    => $user_id,
+                            'product_id' => $product_id,
+                            'quantity'   => $quantity,
+                            'created_at' => new MongoDB\BSON\UTCDateTime()
+                        ]);
                     }
                 }
                 $response = ['success'=>true, 'cart_count'=>getCartCount()];
                 break;
 
             case 'update_quantity':
-                $cart_id  = intval($_POST['cart_id'] ?? 0);
+                $cart_id  = $_POST['cart_id'] ?? '';
                 $quantity = intval($_POST['quantity'] ?? 1);
                 if (!$cart_id) { $response = ['success'=>false,'message'=>'Invalid cart']; break; }
+
+                $cart = $db->selectCollection('cart');
                 if ($quantity <= 0) {
-                    $stmt = $pdo->prepare("DELETE FROM cart WHERE id = ? AND user_id = ?");
-                    $stmt->execute([$cart_id, $user_id]);
+                    $cart->deleteOne([
+                        '_id'     => new MongoDB\BSON\ObjectId($cart_id),
+                        'user_id' => $user_id
+                    ]);
                 } else {
-                    $stmt = $pdo->prepare("UPDATE cart SET quantity = ? WHERE id = ? AND user_id = ?");
-                    $stmt->execute([$quantity, $cart_id, $user_id]);
+                    $cart->updateOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($cart_id), 'user_id' => $user_id],
+                        ['$set' => ['quantity' => $quantity]]
+                    );
                 }
                 $response = ['success'=>true, 'cart_count'=>getCartCount()];
                 break;
 
             case 'remove_item':
-                $cart_id = intval($_POST['cart_id'] ?? 0);
-                $stmt = $pdo->prepare("DELETE FROM cart WHERE id = ? AND user_id = ?");
-                $stmt->execute([$cart_id, $user_id]);
-                if (function_exists('logActivity')) {
-                    logActivity('remove_from_cart', "Cart item {$cart_id}", $user_id, $_SESSION['user_name'] ?? null);
+                $cart_id = $_POST['cart_id'] ?? '';
+                if ($cart_id) {
+                    $db->selectCollection('cart')->deleteOne([
+                        '_id'     => new MongoDB\BSON\ObjectId($cart_id),
+                        'user_id' => $user_id
+                    ]);
+                    if (function_exists('logActivity')) {
+                        logActivity('remove_from_cart', "Cart item {$cart_id}", $user_id, $_SESSION['user_name'] ?? null);
+                    }
                 }
                 $response = ['success'=>true, 'cart_count'=>getCartCount()];
                 break;
 
             case 'clear_cart':
-                $stmt = $pdo->prepare("DELETE FROM cart WHERE user_id = ?");
-                $stmt->execute([$user_id]);
+                $db->selectCollection('cart')->deleteMany(['user_id' => $user_id]);
                 $response = ['success'=>true, 'cart_count'=>0];
                 break;
 
@@ -105,7 +136,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
             // ADDRESS MANAGEMENT
             // ============================================
             case 'save_address':
-                $addr_id        = intval($_POST['id'] ?? 0);
+                $addr_id        = $_POST['id'] ?? '';
                 $label          = sanitize($_POST['label'] ?? 'Home');
                 $recipient_name = sanitize($_POST['recipient_name'] ?? '');
                 $phone          = sanitize($_POST['phone'] ?? '');
@@ -120,98 +151,142 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                     break;
                 }
 
+                $addresses = $db->selectCollection('user_addresses');
+
                 if ($is_default) {
-                    $pdo->prepare("UPDATE user_addresses SET is_default = FALSE WHERE user_id = ?")->execute([$user_id]);
+                    $addresses->updateMany(
+                        ['user_id' => $user_id],
+                        ['$set' => ['is_default' => false]]
+                    );
                 }
 
-                if ($addr_id > 0) {
-                    $stmt = $pdo->prepare("
-                        UPDATE user_addresses 
-                        SET label=?, recipient_name=?, phone=?, county=?, city=?, 
-                            address_line=?, delivery_instructions=?, is_default=?, updated_at=NOW()
-                        WHERE id=? AND user_id=?
-                    ");
-                    $stmt->execute([$label, $recipient_name, $phone, $county, $city,
-                                    $address_line, $instructions, $is_default ? 1 : 0, $addr_id, $user_id]);
+                if ($addr_id) {
+                    $addresses->updateOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($addr_id), 'user_id' => $user_id],
+                        ['$set' => [
+                            'label'                 => $label,
+                            'recipient_name'        => $recipient_name,
+                            'phone'                 => $phone,
+                            'county'                => $county,
+                            'city'                  => $city,
+                            'address_line'          => $address_line,
+                            'delivery_instructions' => $instructions,
+                            'is_default'            => $is_default,
+                            'updated_at'            => new MongoDB\BSON\UTCDateTime()
+                        ]]
+                    );
                     $saved_id = $addr_id;
                 } else {
-                    $stmt = $pdo->prepare("
-                        INSERT INTO user_addresses
-                        (user_id, label, recipient_name, phone, county, city, address_line, delivery_instructions, is_default)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        RETURNING id
-                    ");
-                    $stmt->execute([$user_id, $label, $recipient_name, $phone, $county, $city,
-                                    $address_line, $instructions, $is_default ? 1 : 0]);
-                    $saved_id = $stmt->fetchColumn();
+                    $result = $addresses->insertOne([
+                        'user_id'               => $user_id,
+                        'label'                 => $label,
+                        'recipient_name'        => $recipient_name,
+                        'phone'                 => $phone,
+                        'county'                => $county,
+                        'city'                  => $city,
+                        'address_line'          => $address_line,
+                        'delivery_instructions' => $instructions,
+                        'is_default'            => $is_default,
+                        'created_at'            => new MongoDB\BSON\UTCDateTime()
+                    ]);
+                    $saved_id = (string)$result->getInsertedId();
                 }
 
-                $check = $pdo->prepare("SELECT COUNT(*) FROM user_addresses WHERE user_id = ? AND is_default = TRUE");
-                $check->execute([$user_id]);
-                if ($check->fetchColumn() == 0) {
-                    $pdo->prepare("UPDATE user_addresses SET is_default = TRUE WHERE id = ?")->execute([$saved_id]);
+                $hasDefault = $addresses->countDocuments(['user_id' => $user_id, 'is_default' => true]);
+                if ($hasDefault == 0) {
+                    $addresses->updateOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($saved_id), 'user_id' => $user_id],
+                        ['$set' => ['is_default' => true]]
+                    );
                 }
 
                 $response = ['success'=>true, 'message'=>'Address saved', 'id'=>$saved_id];
                 break;
 
             case 'get_address':
-                $addr_id = intval($_POST['id'] ?? 0);
+                $addr_id = $_POST['id'] ?? '';
                 if (!$addr_id) { $response = ['success'=>false]; break; }
-                $stmt = $pdo->prepare("SELECT * FROM user_addresses WHERE id = ? AND user_id = ?");
-                $stmt->execute([$addr_id, $user_id]);
-                $addr = $stmt->fetch(PDO::FETCH_ASSOC);
-                $response = $addr ? ['success'=>true, 'address'=>$addr] : ['success'=>false];
+                $addr = $db->selectCollection('user_addresses')->findOne([
+                    '_id'     => new MongoDB\BSON\ObjectId($addr_id),
+                    'user_id' => $user_id
+                ]);
+                if ($addr) {
+                    $addr['id'] = (string)$addr['_id'];
+                    $response = ['success'=>true, 'address'=>$addr];
+                } else {
+                    $response = ['success'=>false];
+                }
                 break;
 
             case 'delete_address':
-                $addr_id = intval($_POST['id'] ?? 0);
+                $addr_id = $_POST['id'] ?? '';
                 if (!$addr_id) { $response = ['success'=>false,'message'=>'Invalid address']; break; }
-                $stmt = $pdo->prepare("DELETE FROM user_addresses WHERE id = ? AND user_id = ?");
-                $stmt->execute([$addr_id, $user_id]);
-                $check = $pdo->prepare("SELECT COUNT(*) FROM user_addresses WHERE user_id = ? AND is_default = TRUE");
-                $check->execute([$user_id]);
-                if ($check->fetchColumn() == 0) {
-                    $pdo->prepare("
-                        UPDATE user_addresses SET is_default = TRUE 
-                        WHERE id = (SELECT id FROM user_addresses WHERE user_id = ? ORDER BY created_at LIMIT 1)
-                    ")->execute([$user_id]);
+
+                $addresses = $db->selectCollection('user_addresses');
+                $addresses->deleteOne([
+                    '_id'     => new MongoDB\BSON\ObjectId($addr_id),
+                    'user_id' => $user_id
+                ]);
+
+                $hasDefault = $addresses->countDocuments(['user_id' => $user_id, 'is_default' => true]);
+                if ($hasDefault == 0) {
+                    $first = $addresses->findOne(
+                        ['user_id' => $user_id],
+                        ['sort' => ['created_at' => 1]]
+                    );
+                    if ($first) {
+                        $addresses->updateOne(
+                            ['_id' => $first['_id']],
+                            ['$set' => ['is_default' => true]]
+                        );
+                    }
                 }
                 $response = ['success'=>true, 'message'=>'Address deleted'];
                 break;
 
             case 'set_default_address':
-                $addr_id = intval($_POST['id'] ?? 0);
-                $pdo->prepare("UPDATE user_addresses SET is_default = FALSE WHERE user_id = ?")->execute([$user_id]);
-                $pdo->prepare("UPDATE user_addresses SET is_default = TRUE WHERE id = ? AND user_id = ?")->execute([$addr_id, $user_id]);
+                $addr_id = $_POST['id'] ?? '';
+                $addresses = $db->selectCollection('user_addresses');
+                $addresses->updateMany(
+                    ['user_id' => $user_id],
+                    ['$set' => ['is_default' => false]]
+                );
+                $addresses->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($addr_id), 'user_id' => $user_id],
+                    ['$set' => ['is_default' => true]]
+                );
                 $response = ['success'=>true];
                 break;
 
             case 'set_selected_address':
-                $addr_id = $_POST['id'] ?? 0;
-                $_SESSION['selected_address_id'] = ($addr_id === 'pickup') ? 'pickup' : intval($addr_id);
+                $addr_id = $_POST['id'] ?? '';
+                $_SESSION['selected_address_id'] = ($addr_id === 'pickup') ? 'pickup' : $addr_id;
                 $response = ['success'=>true];
                 break;
 
             // ============================================
-            // COUPON — rewritten to match the real schema
+            // COUPON
             // ============================================
             case 'apply_coupon':
                 $code = strtoupper(sanitize($_POST['code'] ?? ''));
                 if (!$code) { $response = ['success'=>false,'message'=>'Enter a coupon code']; break; }
 
-                // Compute cart subtotal first
                 $cartTotalForCoupon = 0;
                 try {
-                    $stmt = $pdo->prepare("
-                        SELECT COALESCE(SUM(p.price * c.quantity), 0) AS subtotal
-                        FROM cart c
-                        INNER JOIN products p ON c.product_id = p.id
-                        WHERE c.user_id = ?
-                    ");
-                    $stmt->execute([$user_id]);
-                    $cartTotalForCoupon = (float)$stmt->fetchColumn();
-                } catch (PDOException $e) {
+                    $cartItemsForCoupon = $db->selectCollection('cart')->find(['user_id' => $user_id]);
+                    $productsColl = $db->selectCollection('products');
+                    foreach ($cartItemsForCoupon as $ci) {
+                        try {
+                            $p = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($ci['product_id'])]);
+                        } catch (Exception $e) { continue; }
+                        if ($p) {
+                            $price = $p['price'] instanceof MongoDB\BSON\Decimal128
+                                ? (float)$p['price']->__toString()
+                                : (float)$p['price'];
+                            $cartTotalForCoupon += $price * (int)$ci['quantity'];
+                        }
+                    }
+                } catch (Exception $e) {
                     error_log('Coupon cart total error: ' . $e->getMessage());
                     $response = ['success'=>false,'message'=>'Could not compute cart total'];
                     break;
@@ -222,21 +297,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                     break;
                 }
 
-                // Fetch the coupon using actual schema column names
+                $now = new MongoDB\BSON\UTCDateTime();
                 try {
-                    $stmt = $pdo->prepare("
-                        SELECT *
-                        FROM coupons
-                        WHERE code = ?
-                          AND (status IS NULL OR status = 'active')
-                          AND (expires_at IS NULL OR expires_at > NOW())
-                          AND (starts_at IS NULL OR starts_at <= NOW())
-                          AND (usage_limit IS NULL OR COALESCE(used_count, 0) < usage_limit)
-                        LIMIT 1
-                    ");
-                    $stmt->execute([$code]);
-                    $coupon = $stmt->fetch(PDO::FETCH_ASSOC);
-                } catch (PDOException $e) {
+                    $coupon = $db->selectCollection('coupons')->findOne([
+                        'code'   => $code,
+                        '$and'   => [
+                            ['$or' => [['status' => null], ['status' => 'active']]],
+                            ['$or' => [['expires_at' => null], ['expires_at' => ['$gt' => $now]]]],
+                            ['$or' => [['starts_at' => null], ['starts_at' => ['$lte' => $now]]]],
+                            ['$or' => [
+                                ['usage_limit' => null],
+                                ['$expr' => ['$lt' => [['$ifNull' => ['$used_count', 0]], '$usage_limit']]]
+                            ]]
+                        ]
+                    ]);
+                } catch (Exception $e) {
                     error_log('Coupon fetch error: ' . $e->getMessage());
                     $response = ['success'=>false,'message'=>'Coupon lookup failed'];
                     break;
@@ -247,34 +322,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                     break;
                 }
 
-                // Minimum order check
                 $minOrder = (float)($coupon['min_order_amount'] ?? 0);
                 if ($minOrder > 0 && $cartTotalForCoupon < $minOrder) {
                     $response = ['success'=>false,'message'=>'Minimum order Ksh ' . number_format($minOrder, 0) . ' required'];
                     break;
                 }
 
-                // Per-user limit check
                 $perUserLimit = (int)($coupon['per_user_limit'] ?? 0);
                 if ($perUserLimit > 0) {
                     try {
-                        $stmt = $pdo->prepare("
-                            SELECT COUNT(*) FROM coupon_usages
-                            WHERE coupon_id = ? AND user_id = ?
-                        ");
-                        $stmt->execute([$coupon['id'], $user_id]);
-                        $usedByUser = (int)$stmt->fetchColumn();
+                        $usedByUser = $db->selectCollection('coupon_usages')->countDocuments([
+                            'coupon_id' => (string)$coupon['_id'],
+                            'user_id'   => $user_id
+                        ]);
                         if ($usedByUser >= $perUserLimit) {
                             $response = ['success'=>false,'message'=>'You have already used this coupon'];
                             break;
                         }
-                    } catch (PDOException $e) {
-                        // coupon_usages might not exist — skip silently
+                    } catch (Exception $e) {
                         error_log('Coupon usage check skipped: ' . $e->getMessage());
                     }
                 }
 
-                // Compute discount
                 $discountValue = (float)$coupon['discount_value'];
                 $discountType  = strtolower(trim($coupon['discount_type'] ?? ''));
 
@@ -284,18 +353,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                     $discount = $discountValue;
                 }
 
-                // Apply max_discount cap if set
                 $maxDiscount = (float)($coupon['max_discount'] ?? 0);
                 if ($maxDiscount > 0 && $discount > $maxDiscount) {
                     $discount = $maxDiscount;
                 }
 
-                // Never exceed the cart total
                 $discount = min($discount, $cartTotalForCoupon);
 
                 $_SESSION['coupon'] = [
                     'code'     => $code,
-                    'id'       => $coupon['id'],
+                    'id'       => (string)$coupon['_id'],
                     'discount' => round($discount, 2),
                 ];
 
@@ -315,7 +382,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
             default:
                 $response = ['success'=>false, 'message'=>'Unknown action'];
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Cart AJAX error: ' . $e->getMessage());
         $response = ['success'=>false, 'message'=>'Database error: '.$e->getMessage()];
     }
@@ -327,12 +394,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
 // HELPERS
 // ============================================
 function getCartCount() {
-    global $pdo;
+    global $db;
     try {
-        $stmt = $pdo->prepare("SELECT SUM(quantity) FROM cart WHERE user_id = ?");
-        $stmt->execute([$_SESSION['user_id']]);
-        return intval($stmt->fetchColumn() ?? 0);
-    } catch (PDOException $e) { return 0; }
+        $items = $db->selectCollection('cart')->find(['user_id' => $_SESSION['user_id']]);
+        $count = 0;
+        foreach ($items as $i) $count += (int)($i['quantity'] ?? 0);
+        return $count;
+    } catch (Exception $e) { return 0; }
 }
 
 function getCartProductImage($product) {
@@ -357,18 +425,35 @@ function countyTransportFee($county) {
 $cartItems = [];
 $total = 0;
 try {
-    $stmt = $pdo->prepare("
-        SELECT c.id as cart_id, c.product_id, c.quantity,
-               p.name, p.price, p.image, p.image_url, p.description, p.stock
-        FROM cart c
-        INNER JOIN products p ON c.product_id = p.id
-        WHERE c.user_id = ?
-        ORDER BY c.created_at DESC
-    ");
-    $stmt->execute([$user_id]);
-    $cartItems = $stmt->fetchAll();
-    foreach ($cartItems as $item) $total += $item['price'] * $item['quantity'];
-} catch (PDOException $e) { error_log('Cart error: '.$e->getMessage()); }
+    $cartCursor = $db->selectCollection('cart')->find(
+        ['user_id' => $user_id],
+        ['sort' => ['created_at' => -1]]
+    );
+    $productsColl = $db->selectCollection('products');
+    foreach ($cartCursor as $c) {
+        try {
+            $p = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($c['product_id'])]);
+        } catch (Exception $e) { continue; }
+        if (!$p) continue;
+
+        $price = $p['price'] instanceof MongoDB\BSON\Decimal128
+            ? (float)$p['price']->__toString()
+            : (float)$p['price'];
+
+        $cartItems[] = [
+            'cart_id'     => (string)$c['_id'],
+            'product_id'  => $c['product_id'],
+            'quantity'    => (int)$c['quantity'],
+            'name'        => $p['name'] ?? '',
+            'price'       => $price,
+            'image'       => $p['image'] ?? null,
+            'image_url'   => $p['image_url'] ?? null,
+            'description' => $p['description'] ?? '',
+            'stock'       => (int)($p['stock'] ?? 0),
+        ];
+        $total += $price * (int)$c['quantity'];
+    }
+} catch (Exception $e) { error_log('Cart error: '.$e->getMessage()); }
 
 // Coupon discount
 $couponCode = '';
@@ -382,26 +467,28 @@ $totalAfterDiscount = max(0, $total - $discount);
 // Addresses
 $userAddresses = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT * FROM user_addresses 
-        WHERE user_id = ? 
-        ORDER BY is_default DESC, created_at DESC
-    ");
-    $stmt->execute([$user_id]);
-    $userAddresses = $stmt->fetchAll();
-} catch (PDOException $e) { error_log('Addresses load: '.$e->getMessage()); }
+    $addrCursor = $db->selectCollection('user_addresses')->find(
+        ['user_id' => $user_id],
+        ['sort' => ['is_default' => -1, 'created_at' => -1]]
+    );
+    foreach ($addrCursor as $a) {
+        $a['id'] = (string)$a['_id'];
+        $a['is_default'] = (bool)($a['is_default'] ?? false);
+        $userAddresses[] = $a;
+    }
+} catch (Exception $e) { error_log('Addresses load: '.$e->getMessage()); }
 
-$selectedAddressId = $_SESSION['selected_address_id'] ?? 0;
+$selectedAddressId = $_SESSION['selected_address_id'] ?? '';
 $selectedAddress = null;
 $isPickup = ($selectedAddressId === 'pickup');
 
 if (!$isPickup && $selectedAddressId) {
-    foreach ($userAddresses as $a) if ((int)$a['id'] === (int)$selectedAddressId) { $selectedAddress = $a; break; }
+    foreach ($userAddresses as $a) if ($a['id'] === $selectedAddressId) { $selectedAddress = $a; break; }
 }
 if (!$isPickup && !$selectedAddress && !empty($userAddresses)) {
     foreach ($userAddresses as $a) if ($a['is_default']) { $selectedAddress = $a; break; }
     if (!$selectedAddress) $selectedAddress = $userAddresses[0];
-    $selectedAddressId = (int)$selectedAddress['id'];
+    $selectedAddressId = $selectedAddress['id'];
     $_SESSION['selected_address_id'] = $selectedAddressId;
 }
 
@@ -586,31 +673,30 @@ $page_title = 'Cart';
             <?php else: ?>
                 <div class="cart-items" id="cart-items">
                     <?php foreach ($cartItems as $item): ?>
-                        <div class="cart-item" data-cart-id="<?php echo $item['cart_id']; ?>">
-                            <div class="image-container" onclick="openQuickView(<?php echo (int)$item['product_id']; ?>)" title="Click to view details">
+                        <div class="cart-item" data-cart-id="<?php echo htmlspecialchars($item['cart_id']); ?>">
+                            <div class="image-container" onclick="openQuickView('<?php echo htmlspecialchars($item['product_id']); ?>')" title="Click to view details">
                                 <img src="<?php echo htmlspecialchars(getCartProductImage($item)); ?>" alt="<?php echo htmlspecialchars($item['name']); ?>" onerror="this.src='uploads/products/no-image.png'">
                                 <span class="view-overlay"><i class="fas fa-eye"></i></span>
                                 <?php if (!empty($item['image_url'])): ?><span class="cloudinary-badge"><i class="fas fa-cloud"></i></span><?php endif; ?>
                             </div>
                             <div class="cart-item-details">
-                                <h3><a href="product.php?id=<?php echo (int)$item['product_id']; ?>"><?php echo htmlspecialchars($item['name']); ?></a></h3>
+                                <h3><a href="product.php?id=<?php echo urlencode($item['product_id']); ?>"><?php echo htmlspecialchars($item['name']); ?></a></h3>
                                 <p><?php echo htmlspecialchars(substr($item['description'] ?? '', 0, 90)); ?>…</p>
-                                <a href="#" class="view-details-link" onclick="event.preventDefault(); openQuickView(<?php echo (int)$item['product_id']; ?>)">
+                                <a href="#" class="view-details-link" onclick="event.preventDefault(); openQuickView('<?php echo htmlspecialchars($item['product_id']); ?>')">
                                     <i class="fas fa-eye"></i> Quick view
                                 </a>
                             </div>
                             <div class="cart-item-price" data-price="<?php echo $item['price']; ?>">Ksh <?php echo number_format($item['price'], 0); ?></div>
                             <div class="cart-item-actions">
-                                <button onclick="updateQuantity(this, <?php echo $item['cart_id']; ?>, -1)">-</button>
-                                <span class="quantity" id="qty-<?php echo $item['cart_id']; ?>"><?php echo $item['quantity']; ?></span>
-                                <button onclick="updateQuantity(this, <?php echo $item['cart_id']; ?>, 1)">+</button>
-                                <button class="remove-btn" onclick="removeItem(<?php echo $item['cart_id']; ?>)">Remove</button>
+                                <button onclick="updateQuantity(this, '<?php echo htmlspecialchars($item['cart_id']); ?>', -1)">-</button>
+                                <span class="quantity" id="qty-<?php echo htmlspecialchars($item['cart_id']); ?>"><?php echo $item['quantity']; ?></span>
+                                <button onclick="updateQuantity(this, '<?php echo htmlspecialchars($item['cart_id']); ?>', 1)">+</button>
+                                <button class="remove-btn" onclick="removeItem('<?php echo htmlspecialchars($item['cart_id']); ?>')">Remove</button>
                             </div>
                         </div>
                     <?php endforeach; ?>
                 </div>
 
-                <!-- DELIVERY ADDRESSES -->
                 <div class="delivery-panel">
                     <h2>
                         <i class="fas fa-map-marker-alt"></i> Delivery Address
@@ -638,11 +724,11 @@ $page_title = 'Cart';
                         </div>
 
                         <?php foreach ($userAddresses as $addr): ?>
-                            <?php $isSelected = ((int)$addr['id'] === (int)$selectedAddressId) && !$isPickup; ?>
+                            <?php $isSelected = ($addr['id'] === $selectedAddressId) && !$isPickup; ?>
                             <div class="address-card <?php echo $isSelected ? 'selected' : ''; ?>"
-                                 data-id="<?php echo (int)$addr['id']; ?>"
+                                 data-id="<?php echo htmlspecialchars($addr['id']); ?>"
                                  data-county="<?php echo htmlspecialchars($addr['county']); ?>"
-                                 onclick="selectAddress(<?php echo (int)$addr['id']; ?>, this)">
+                                 onclick="selectAddress('<?php echo htmlspecialchars($addr['id']); ?>', this)">
                                 <div>
                                     <span class="addr-label"><?php echo htmlspecialchars($addr['label']); ?></span>
                                     <?php if ($addr['is_default']): ?><span class="addr-default-badge">DEFAULT</span><?php endif; ?>
@@ -654,11 +740,11 @@ $page_title = 'Cart';
                                 </div>
                                 <div class="addr-phone"><i class="fas fa-phone"></i> <?php echo htmlspecialchars($addr['phone']); ?></div>
                                 <div class="addr-actions" onclick="event.stopPropagation();">
-                                    <button onclick="openAddressModal(<?php echo (int)$addr['id']; ?>)"><i class="fas fa-edit"></i> Edit</button>
+                                    <button onclick="openAddressModal('<?php echo htmlspecialchars($addr['id']); ?>')"><i class="fas fa-edit"></i> Edit</button>
                                     <?php if (!$addr['is_default']): ?>
-                                        <button class="btn-set-default" onclick="setDefaultAddress(<?php echo (int)$addr['id']; ?>)"><i class="fas fa-star"></i> Set Default</button>
+                                        <button class="btn-set-default" onclick="setDefaultAddress('<?php echo htmlspecialchars($addr['id']); ?>')"><i class="fas fa-star"></i> Set Default</button>
                                     <?php endif; ?>
-                                    <button class="btn-delete" onclick="deleteAddress(<?php echo (int)$addr['id']; ?>)"><i class="fas fa-trash"></i> Delete</button>
+                                    <button class="btn-delete" onclick="deleteAddress('<?php echo htmlspecialchars($addr['id']); ?>')"><i class="fas fa-trash"></i> Delete</button>
                                 </div>
                             </div>
                         <?php endforeach; ?>
@@ -677,7 +763,6 @@ $page_title = 'Cart';
                     <?php endif; ?>
                 </div>
 
-                <!-- COUPON -->
                 <div class="cart-summary" style="margin-top:20px;">
                     <h2 style="margin:0 0 16px; font-size:16px; color:#333;"><i class="fas fa-tag"></i> Coupon Code</h2>
                     
@@ -694,7 +779,6 @@ $page_title = 'Cart';
                     <?php endif; ?>
                 </div>
 
-                <!-- SUMMARY -->
                 <div class="cart-summary">
                     <div class="summary-rows">
                         <div class="summary-row">
@@ -726,14 +810,13 @@ $page_title = 'Cart';
         </section>
     </main>
 
-    <!-- ADDRESS MODAL -->
     <div class="addr-modal-overlay" id="addrModal" onclick="if(event.target===this) closeAddressModal()">
         <div class="addr-modal">
             <button class="close-x" onclick="closeAddressModal()">&times;</button>
             <h3 id="addrModalTitle"><i class="fas fa-map-marker-alt"></i> Add Address</h3>
             <div class="addr-error" id="addrError" style="display:none;"></div>
             <form id="addrForm" onsubmit="return false;">
-                <input type="hidden" id="addrId" value="0">
+                <input type="hidden" id="addrId" value="">
                 <div class="addr-form-row">
                     <div class="addr-form-group">
                         <label>Label</label>
@@ -787,7 +870,6 @@ $page_title = 'Cart';
         </div>
     </div>
 
-    <!-- QUICK VIEW -->
     <div class="qv-overlay" id="qvOverlay" onclick="if(event.target===this) closeQuickView()">
         <div class="qv-modal">
             <button class="qv-close" onclick="closeQuickView()">&times;</button>
@@ -927,9 +1009,9 @@ $page_title = 'Cart';
         function openAddressModal(id) {
             document.getElementById('addrError').style.display = 'none';
             document.getElementById('addrForm').reset();
-            document.getElementById('addrId').value = '0';
-            document.getElementById('addrModalTitle').innerHTML = id > 0 ? '<i class="fas fa-edit"></i> Edit Address' : '<i class="fas fa-map-marker-alt"></i> Add Address';
-            if (id > 0) {
+            document.getElementById('addrId').value = '';
+            document.getElementById('addrModalTitle').innerHTML = id ? '<i class="fas fa-edit"></i> Edit Address' : '<i class="fas fa-map-marker-alt"></i> Add Address';
+            if (id) {
                 const fd = new FormData();
                 fd.append('ajax_action', 'get_address');
                 fd.append('id', id);
@@ -944,7 +1026,7 @@ $page_title = 'Cart';
                         document.getElementById('addrCity').value = a.city || '';
                         document.getElementById('addrLine').value = a.address_line || '';
                         document.getElementById('addrInstructions').value = a.delivery_instructions || '';
-                        document.getElementById('addrDefault').checked = a.is_default == 1;
+                        document.getElementById('addrDefault').checked = !!a.is_default;
                     }
                 });
             }
