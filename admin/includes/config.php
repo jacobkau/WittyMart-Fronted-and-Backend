@@ -1,6 +1,5 @@
 <?php
 
-// ===== ENABLE ERROR DISPLAY FOR DEBUGGING =====
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
 ini_set('display_startup_errors', 1);
@@ -8,11 +7,10 @@ ini_set('display_startup_errors', 1);
 // ============================================
 // COMPOSER AUTOLOADER
 // ============================================
-// Load Composer autoloader for Cloudinary and other dependencies
 $autoload_paths = [
-    __DIR__ . '/../vendor/autoload.php',  // From admin folder to root
-    __DIR__ . '/vendor/autoload.php',     // From root folder
-    $_SERVER['DOCUMENT_ROOT'] . '/vendor/autoload.php', // From document root
+    __DIR__ . '/../vendor/autoload.php',
+    __DIR__ . '/vendor/autoload.php',
+    $_SERVER['DOCUMENT_ROOT'] . '/vendor/autoload.php',
 ];
 
 $autoload_loaded = false;
@@ -20,20 +18,14 @@ foreach ($autoload_paths as $path) {
     if (file_exists($path)) {
         require_once $path;
         $autoload_loaded = true;
-        error_log('Composer autoloader loaded from: ' . $path);
         break;
     }
-}
-
-if (!$autoload_loaded) {
-    error_log('Composer autoloader not found. Please run: composer install');
 }
 
 // ============================================
 // SESSION CONFIGURATION
 // ============================================
 if (session_status() === PHP_SESSION_NONE) {
-    // Set session cookie parameters
     ini_set('session.cookie_httponly', 1);
     ini_set('session.use_only_cookies', 1);
     ini_set('session.cookie_path', '/');
@@ -46,48 +38,22 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 // ============================================
-// DATABASE CONNECTION
+// DATABASE CONNECTION (MONGODB)
 // ============================================
+$mongo_uri = getenv('MONGODB_URI');
 
-// Get database URL from environment variable (Render)
-$database_url = getenv('DATABASE_URL');
-
-if (!$database_url && isset($_ENV['DATABASE_URL'])) {
-    $database_url = $_ENV['DATABASE_URL'];
+if (!$mongo_uri && isset($_ENV['MONGODB_URI'])) {
+    $mongo_uri = $_ENV['MONGODB_URI'];
 }
 
-error_log('DATABASE_URL exists: ' . ($database_url ? 'Yes' : 'No'));
-
-if (!$database_url) {
-    die('DATABASE_URL environment variable is not set');
+if (!$mongo_uri) {
+    die('MONGODB_URI environment variable is not set');
 }
-
-// Parse the database URL
-$db_parts = parse_url($database_url);
-
-$db_config = [
-    'host' => $db_parts['host'] ?? 'localhost',
-    'port' => $db_parts['port'] ?? '5432',
-    'dbname' => ltrim($db_parts['path'] ?? '', '/'),
-    'user' => $db_parts['user'] ?? '',
-    'password' => $db_parts['pass'] ?? '',
-];
 
 try {
-    $dsn = sprintf(
-        'pgsql:host=%s;port=%s;dbname=%s',
-        $db_config['host'],
-        $db_config['port'],
-        $db_config['dbname']
-    );
-    
-    $pdo = new PDO($dsn, $db_config['user'], $db_config['password'], [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES => false,
-    ]);
-    
-} catch (PDOException $e) {
+    $client = new MongoDB\Client($mongo_uri);
+    $db = $client->selectDatabase('wittymart'); 
+} catch (Exception $e) {
     error_log('Database connection failed: ' . $e->getMessage());
     die('Database connection error. Please try again later.');
 }
@@ -95,7 +61,6 @@ try {
 // ============================================
 // APPLICATION CONFIGURATION
 // ============================================
-
 $protocol = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https://' : 'http://';
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 define('SITE_URL', $protocol . $host);
@@ -106,18 +71,13 @@ define('PASSWORD_BCRYPT_COST', 12);
 // ============================================
 // CLOUDINARY CONFIGURATION
 // ============================================
-
-// Get Cloudinary credentials from environment variables
 define('CLOUDINARY_CLOUD_NAME', getenv('CLOUDINARY_CLOUD_NAME') ?: '');
 define('CLOUDINARY_API_KEY', getenv('CLOUDINARY_API_KEY') ?: '');
 define('CLOUDINARY_API_SECRET', getenv('CLOUDINARY_API_SECRET') ?: '');
 
-// Initialize Cloudinary
 $cloudinary = null;
 
-// Check if Cloudinary class exists (autoloader should be loaded)
 if (class_exists('Cloudinary\Cloudinary')) {
-    // Check if credentials are set
     if (!empty(CLOUDINARY_CLOUD_NAME) && !empty(CLOUDINARY_API_KEY) && !empty(CLOUDINARY_API_SECRET)) {
         try {
             $cloudinary = new Cloudinary\Cloudinary([
@@ -126,30 +86,12 @@ if (class_exists('Cloudinary\Cloudinary')) {
                     'api_key'    => CLOUDINARY_API_KEY,
                     'api_secret' => CLOUDINARY_API_SECRET,
                 ],
-                'url' => [
-                    'secure' => true
-                ]
+                'url' => ['secure' => true]
             ]);
-            error_log('Cloudinary initialized successfully with cloud: ' . CLOUDINARY_CLOUD_NAME);
         } catch (Exception $e) {
-            error_log('Cloudinary initialization error: ' . $e->getMessage());
             $cloudinary = null;
         }
-    } else {
-        error_log('Cloudinary credentials not set. Please set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET environment variables.');
-        error_log('Current values: CLOUDINARY_CLOUD_NAME=' . CLOUDINARY_CLOUD_NAME . ', API_KEY=' . (CLOUDINARY_API_KEY ? 'set' : 'not set') . ', API_SECRET=' . (CLOUDINARY_API_SECRET ? 'set' : 'not set'));
     }
-} else {
-    // Cloudinary not installed, set to null
-    $cloudinary = null;
-    error_log('Cloudinary class not found. Please run: composer require cloudinary/cloudinary_php');
-}
-
-// Log Cloudinary status for debugging
-if ($cloudinary) {
-    error_log('Cloudinary is ready to use');
-} else {
-    error_log('Cloudinary is NOT available - using local storage fallback');
 }
 
 // Site paths
@@ -158,12 +100,10 @@ define('BASE_PATH', $_SERVER['DOCUMENT_ROOT'] . '/');
 define('UPLOAD_DIR', BASE_PATH . 'uploads/products/');
 define('UPLOAD_URL', BASE_URL . 'uploads/products/');
 
-// Create upload directory if it doesn't exist
 if (!file_exists(UPLOAD_DIR)) {
     mkdir(UPLOAD_DIR, 0777, true);
 }
 
-// Create no-image placeholder
 $no_image_path = UPLOAD_DIR . 'no-image.png';
 if (!file_exists($no_image_path) && function_exists('imagecreate')) {
     $image = imagecreate(50, 50);
@@ -177,36 +117,23 @@ if (!file_exists($no_image_path) && function_exists('imagecreate')) {
 // ============================================
 // AUTHENTICATION FUNCTIONS
 // ============================================
-
-/**
- * Redirect to a URL
- */
 function redirect($url) {
     header('Location: ' . $url);
     exit;
 }
 
-/**
- * Start session if not already started
- */
 function startSession() {
     if (session_status() === PHP_SESSION_NONE) {
         session_start();
     }
 }
 
-/**
- * Login user
- */
 function login($email, $password) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("SELECT id, name, email, password, role FROM users WHERE LOWER(email) = LOWER(?)");
-        $stmt->execute([$email]);
-        $user = $stmt->fetch();
-        
-        error_log('Login attempt for email: ' . $email . ' - User found: ' . ($user ? 'Yes' : 'No'));
+        $collection = $db->selectCollection('users');
+        $user = $collection->findOne(['email' => new MongoDB\BSON\Regex('^' . preg_quote($email) . '$', 'i')]);
         
         if ($user && password_verify($password, $user['password'])) {
             startSession();
@@ -215,34 +142,31 @@ function login($email, $password) {
                 session_regenerate_id(true);
             }
             
-            $_SESSION['user_id'] = $user['id'];
+            $_SESSION['user_id'] = (string)$user['_id'];
             $_SESSION['user_name'] = $user['name'];
             $_SESSION['user_email'] = $user['email'];
             $_SESSION['user_role'] = $user['role'];
             $_SESSION['logged_in'] = true;
             $_SESSION['login_time'] = time();
             
-            $updateStmt = $pdo->prepare("UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?");
-            $updateStmt->execute([$user['id']]);
+            $collection->updateOne(
+                ['_id' => $user['_id']],
+                ['$set' => ['last_login' => new MongoDB\BSON\UTCDateTime()]]
+            );
             
-            logActivity('login', 'User logged in successfully', $user['id'], $user['name']);
-            error_log('Login successful for: ' . $email);
+            logActivity('login', 'User logged in successfully', (string)$user['_id'], $user['name']);
             return true;
         }
         
         logActivity('failed_login', 'Failed login attempt for email: ' . $email);
-        error_log('Login failed for: ' . $email . ' - Invalid credentials');
         return false;
         
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Login error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Check if user is logged in
- */
 function isLoggedIn() {
     startSession();
     
@@ -260,16 +184,10 @@ function isLoggedIn() {
     return true;
 }
 
-/**
- * Check if user is admin
- */
 function isAdmin() {
     return isLoggedIn() && isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'admin';
 }
 
-/**
- * Require admin access
- */
 function requireAdmin() {
     if (!isAdmin()) {
         redirect('login.php');
@@ -277,9 +195,6 @@ function requireAdmin() {
     }
 }
 
-/**
- * Require login
- */
 function requireLogin() {
     if (!isLoggedIn()) {
         redirect('login.php');
@@ -287,9 +202,6 @@ function requireLogin() {
     }
 }
 
-/**
- * Logout user
- */
 function logout() {
     startSession();
     
@@ -307,112 +219,100 @@ function logout() {
     session_destroy();
 }
 
-/**
- * Get current user data
- */
 function getCurrentUser() {
     if (!isLoggedIn()) {
         return null;
     }
     
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("SELECT id, name, email, role, phone, created_at, last_login FROM users WHERE id = ?");
-        $stmt->execute([$_SESSION['user_id']]);
-        return $stmt->fetch();
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('users');
+        $user = $collection->findOne(['_id' => new MongoDB\BSON\ObjectId($_SESSION['user_id'])]);
+        if ($user) {
+            $user['id'] = (string)$user['_id'];
+            return $user;
+        }
+        return null;
+    } catch (Exception $e) {
         error_log('Get user error: ' . $e->getMessage());
         return null;
     }
 }
 
-/**
- * Check if email exists
- */
 function emailExists($email, $excludeId = null) {
-    global $pdo;
+    global $db;
     
     try {
-        $sql = "SELECT id FROM users WHERE LOWER(email) = LOWER(?)";
-        $params = [$email];
+        $collection = $db->selectCollection('users');
+        $filter = ['email' => new MongoDB\BSON\Regex('^' . preg_quote($email) . '$', 'i')];
         
         if ($excludeId) {
-            $sql .= " AND id != ?";
-            $params[] = $excludeId;
+            $filter['_id'] = ['$ne' => new MongoDB\BSON\ObjectId($excludeId)];
         }
         
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
+        $user = $collection->findOne($filter);
+        return $user !== null;
         
-        return $stmt->fetch() !== false;
-        
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Email check error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Hash password
- */
 function hashPassword($password) {
     return password_hash($password, PASSWORD_BCRYPT, ['cost' => PASSWORD_BCRYPT_COST]);
 }
 
-/**
- * Verify password
- */
 function verifyPassword($password, $hash) {
     return password_verify($password, $hash);
 }
 
-/**
- * Check if password needs rehash
- */
 function needsRehash($hash) {
     return password_needs_rehash($hash, PASSWORD_BCRYPT, ['cost' => PASSWORD_BCRYPT_COST]);
 }
 
-/**
- * Create user
- */
 function createUser($name, $email, $password, $role = 'user') {
-    global $pdo;
+    global $db;
     
     if (emailExists($email)) {
         return false;
     }
     
     try {
+        $collection = $db->selectCollection('users');
         $hashedPassword = hashPassword($password);
-        $stmt = $pdo->prepare("INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)");
-        return $stmt->execute([$name, $email, $hashedPassword, $role]);
-    } catch (PDOException $e) {
+        $result = $collection->insertOne([
+            'name' => $name,
+            'email' => $email,
+            'password' => $hashedPassword,
+            'role' => $role,
+            'created_at' => new MongoDB\BSON\UTCDateTime()
+        ]);
+        return $result->getInsertedCount() > 0;
+    } catch (Exception $e) {
         error_log('Create user error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Update user password
- */
 function updatePassword($userId, $newPassword) {
-    global $pdo;
+    global $db;
     
     try {
+        $collection = $db->selectCollection('users');
         $hashedPassword = hashPassword($newPassword);
-        $stmt = $pdo->prepare("UPDATE users SET password = ? WHERE id = ?");
-        return $stmt->execute([$hashedPassword, $userId]);
-    } catch (PDOException $e) {
+        $result = $collection->updateOne(
+            ['_id' => new MongoDB\BSON\ObjectId($userId)],
+            ['$set' => ['password' => $hashedPassword]]
+        );
+        return $result->getModifiedCount() > 0;
+    } catch (Exception $e) {
         error_log('Update password error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Check if user has permission
- */
 function hasPermission($permission) {
     if (!isLoggedIn()) {
         return false;
@@ -432,12 +332,8 @@ function hasPermission($permission) {
 // ============================================
 // ACTIVITY LOG FUNCTIONS
 // ============================================
-
-/**
- * Log an activity
- */
 function logActivity($action, $description = '', $user_id = null, $user_name = null) {
-    global $pdo;
+    global $db;
     
     if ($user_id === null && isset($_SESSION['user_id'])) {
         $user_id = $_SESSION['user_id'];
@@ -448,20 +344,23 @@ function logActivity($action, $description = '', $user_id = null, $user_name = n
     $user_agent = $_SERVER['HTTP_USER_AGENT'] ?? '';
     
     try {
-        $stmt = $pdo->prepare("
-            INSERT INTO activity_logs (user_id, user_name, action, description, ip_address, user_agent) 
-            VALUES (?, ?, ?, ?, ?, ?)
-        ");
-        return $stmt->execute([$user_id, $user_name, $action, $description, $ip_address, $user_agent]);
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('activity_logs');
+        $result = $collection->insertOne([
+            'user_id' => $user_id,
+            'user_name' => $user_name,
+            'action' => $action,
+            'description' => $description,
+            'ip_address' => $ip_address,
+            'user_agent' => $user_agent,
+            'created_at' => new MongoDB\BSON\UTCDateTime()
+        ]);
+        return $result->getInsertedCount() > 0;
+    } catch (Exception $e) {
         error_log('Log activity error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Get badge class for activity type
- */
 function getActivityBadge($action) {
     $badges = [
         'login' => 'login',
@@ -484,37 +383,34 @@ function getActivityBadge($action) {
     return 'system';
 }
 
-/**
- * Get recent activities
- */
 function getRecentActivities($limit = 10) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT ?");
-        $stmt->execute([$limit]);
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('activity_logs');
+        $cursor = $collection->find([], ['limit' => $limit, 'sort' => ['created_at' => -1]]);
+        return $cursor->toArray();
+    } catch (Exception $e) {
         error_log('Get activities error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Get activity logs with pagination
- */
 function getActivityLogs($page = 1, $perPage = 20) {
-    global $pdo;
+    global $db;
     
     $offset = ($page - 1) * $perPage;
     
     try {
-        $stmt = $pdo->query("SELECT COUNT(*) as count FROM activity_logs");
-        $total = $stmt->fetch()['count'];
+        $collection = $db->selectCollection('activity_logs');
+        $total = $collection->countDocuments();
         
-        $stmt = $pdo->prepare("SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT ? OFFSET ?");
-        $stmt->execute([$perPage, $offset]);
-        $logs = $stmt->fetchAll();
+        $cursor = $collection->find([], [
+            'limit' => $perPage,
+            'skip' => $offset,
+            'sort' => ['created_at' => -1]
+        ]);
+        $logs = $cursor->toArray();
         
         return [
             'logs' => $logs,
@@ -523,38 +419,37 @@ function getActivityLogs($page = 1, $perPage = 20) {
             'perPage' => $perPage,
             'totalPages' => ceil($total / $perPage)
         ];
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Get activity logs error: ' . $e->getMessage());
         return ['logs' => [], 'total' => 0, 'totalPages' => 0];
     }
 }
 
-/**
- * Clear old activity logs
- */
 function clearActivityLogs($days = 30) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("DELETE FROM activity_logs WHERE created_at < NOW() - INTERVAL ? DAY");
-        return $stmt->execute([$days]);
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('activity_logs');
+        $date = new MongoDB\BSON\UTCDateTime((time() - ($days * 86400)) * 1000);
+        $result = $collection->deleteMany(['created_at' => ['$lt' => $date]]);
+        return $result->getDeletedCount() > 0;
+    } catch (Exception $e) {
         error_log('Clear activity logs error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Get user activities
- */
 function getUserActivities($user_id, $limit = 10) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("SELECT * FROM activity_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?");
-        $stmt->execute([$user_id, $limit]);
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('activity_logs');
+        $cursor = $collection->find(
+            ['user_id' => $user_id],
+            ['limit' => $limit, 'sort' => ['created_at' => -1]]
+        );
+        return $cursor->toArray();
+    } catch (Exception $e) {
         error_log('Get user activities error: ' . $e->getMessage());
         return [];
     }
@@ -563,10 +458,6 @@ function getUserActivities($user_id, $limit = 10) {
 // ============================================
 // GENERAL HELPER FUNCTIONS
 // ============================================
-
-/**
- * Sanitize input data
- */
 function sanitize($data) {
     if (is_array($data)) {
         return array_map('sanitize', $data);
@@ -574,9 +465,6 @@ function sanitize($data) {
     return htmlspecialchars(trim($data), ENT_QUOTES, 'UTF-8');
 }
 
-/**
- * Generate CSRF token
- */
 function generateCSRFToken() {
     if (empty($_SESSION['csrf_token'])) {
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -584,26 +472,19 @@ function generateCSRFToken() {
     return $_SESSION['csrf_token'];
 }
 
-/**
- * Verify CSRF token
- */
 function verifyCSRFToken($token) {
     return isset($_SESSION['csrf_token']) && hash_equals($_SESSION['csrf_token'], $token);
 }
 
-// Generate CSRF token for forms
 $csrf_token = generateCSRFToken();
 
-/**
- * Format price
- */
 function formatPrice($price) {
-    return 'Ksh ' . number_format($price, 2);
+    if ($price instanceof MongoDB\BSON\Decimal128) {
+        $price = (float)$price->__toString();
+    }
+    return 'Ksh ' . number_format((float)$price, 2);
 }
 
-/**
- * Get status badge class
- */
 function getStatusBadge($status) {
     $badges = [
         'pending' => 'badge-warning',
@@ -615,9 +496,6 @@ function getStatusBadge($status) {
     return $badges[$status] ?? 'badge-secondary';
 }
 
-/**
- * Generate URL-friendly slug
- */
 function generateSlug($string) {
     $string = strtolower($string);
     $string = preg_replace('/[^a-z0-9-]/', '-', $string);
@@ -625,9 +503,6 @@ function generateSlug($string) {
     return trim($string, '-');
 }
 
-/**
- * Render star rating
- */
 function renderStars($rating) {
     $html = '';
     for ($i = 1; $i <= 5; $i++) {
@@ -643,248 +518,295 @@ function renderStars($rating) {
 // ============================================
 // DATABASE QUERY FUNCTIONS
 // ============================================
-
-/**
- * Get statistics for dashboard
- */
 function getStats() {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->query("SELECT COUNT(*) as count FROM products");
-        $stats['products'] = $stmt->fetch()['count'] ?? 0;
+        $stats = [];
         
-        $stmt = $pdo->query("SELECT COUNT(*) as count FROM orders");
-        $stats['orders'] = $stmt->fetch()['count'] ?? 0;
+        $productsCollection = $db->selectCollection('products');
+        $stats['products'] = $productsCollection->countDocuments();
         
-        $stmt = $pdo->query("SELECT COALESCE(SUM(total), 0) as total FROM orders WHERE status != 'cancelled'");
-        $stats['revenue'] = $stmt->fetch()['total'] ?? 0;
+        $ordersCollection = $db->selectCollection('orders');
+        $stats['orders'] = $ordersCollection->countDocuments();
         
-        $stmt = $pdo->query("SELECT COUNT(*) as count FROM users WHERE role = 'user'");
-        $stats['customers'] = $stmt->fetch()['count'] ?? 0;
+        $revenuePipeline = [
+            ['$match' => ['status' => ['$ne' => 'cancelled']]],
+            ['$group' => ['_id' => null, 'total' => ['$sum' => '$total']]]
+        ];
+        $revenueResult = $ordersCollection->aggregate($revenuePipeline)->toArray();
+        $stats['revenue'] = isset($revenueResult[0]) ? $revenueResult[0]['total'] : 0;
+        
+        $usersCollection = $db->selectCollection('users');
+        $stats['customers'] = $usersCollection->countDocuments(['role' => 'user']);
         
         return $stats;
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Get stats error: ' . $e->getMessage());
         return ['products' => 0, 'orders' => 0, 'revenue' => 0, 'customers' => 0];
     }
 }
 
-/**
- * Get all orders
- */
 function getOrders() {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->query("SELECT o.*, u.name as customer_name FROM orders o LEFT JOIN users u ON o.user_id = u.id ORDER BY o.created_at DESC");
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $ordersCollection = $db->selectCollection('orders');
+        $usersCollection = $db->selectCollection('users');
+        
+        $cursor = $ordersCollection->find([], ['sort' => ['created_at' => -1]]);
+        $orders = $cursor->toArray();
+        
+        foreach ($orders as &$order) {
+            if (isset($order['user_id'])) {
+                try {
+                    $user = $usersCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($order['user_id'])]);
+                    $order['customer_name'] = $user ? $user['name'] : 'Unknown';
+                } catch (Exception $e) {
+                    $order['customer_name'] = 'Unknown';
+                }
+            } else {
+                $order['customer_name'] = 'Guest';
+            }
+            $order['id'] = (string)$order['_id'];
+        }
+        
+        return $orders;
+    } catch (Exception $e) {
         error_log('Get orders error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Get all products
- */
 function getProducts() {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->query("SELECT p.*, c.name as category_name FROM products p LEFT JOIN categories c ON p.category_id = c.id ORDER BY p.created_at DESC");
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $productsCollection = $db->selectCollection('products');
+        $categoriesCollection = $db->selectCollection('categories');
+        
+        $cursor = $productsCollection->find([], ['sort' => ['created_at' => -1]]);
+        $products = $cursor->toArray();
+        
+        foreach ($products as &$product) {
+            if (isset($product['category_id'])) {
+                try {
+                    $category = $categoriesCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($product['category_id'])]);
+                    $product['category_name'] = $category ? $category['name'] : 'Uncategorized';
+                } catch (Exception $e) {
+                    $product['category_name'] = 'Uncategorized';
+                }
+            } else {
+                $product['category_name'] = 'Uncategorized';
+            }
+            $product['id'] = (string)$product['_id'];
+        }
+        
+        return $products;
+    } catch (Exception $e) {
         error_log('Get products error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Get all customers
- */
 function getCustomers() {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->query("SELECT * FROM users WHERE role = 'user' ORDER BY created_at DESC");
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('users');
+        $cursor = $collection->find(['role' => 'user'], ['sort' => ['created_at' => -1]]);
+        $customers = $cursor->toArray();
+        
+        foreach ($customers as &$customer) {
+            $customer['id'] = (string)$customer['_id'];
+        }
+        
+        return $customers;
+    } catch (Exception $e) {
         error_log('Get customers error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Get all categories
- */
 function getCategories() {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->query("SELECT * FROM categories ORDER BY name");
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('categories');
+        $cursor = $collection->find([], ['sort' => ['name' => 1]]);
+        $categories = $cursor->toArray();
+        
+        foreach ($categories as &$cat) {
+            $cat['id'] = (string)$cat['_id'];
+        }
+        
+        return $categories;
+    } catch (Exception $e) {
         error_log('Get categories error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Get featured products
- */
 function getFeaturedProducts($limit = 8) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("
-            SELECT p.*, c.name as category_name 
-            FROM products p
-            INNER JOIN featured_products fp ON p.id = fp.product_id
-            LEFT JOIN categories c ON p.category_id = c.id
-            WHERE p.status = 'active' OR p.status IS NULL
-            ORDER BY fp.display_order ASC, p.created_at DESC
-            LIMIT ?
-        ");
-        $stmt->execute([$limit]);
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $featuredCollection = $db->selectCollection('featured_products');
+        $productsCollection = $db->selectCollection('products');
+        $categoriesCollection = $db->selectCollection('categories');
+        
+        $cursor = $featuredCollection->find([], ['sort' => ['display_order' => 1], 'limit' => $limit]);
+        $featured = $cursor->toArray();
+        
+        $products = [];
+        foreach ($featured as $fp) {
+            try {
+                $product = $productsCollection->findOne([
+                    '_id' => new MongoDB\BSON\ObjectId($fp['product_id']),
+                    'status' => ['$in' => ['active', null]]
+                ]);
+                
+                if ($product) {
+                    if (isset($product['category_id'])) {
+                        try {
+                            $category = $categoriesCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($product['category_id'])]);
+                            $product['category_name'] = $category ? $category['name'] : 'Uncategorized';
+                        } catch (Exception $e) {
+                            $product['category_name'] = 'Uncategorized';
+                        }
+                    }
+                    $product['id'] = (string)$product['_id'];
+                    $products[] = $product;
+                }
+            } catch (Exception $e) {
+                continue;
+            }
+        }
+        
+        return $products;
+    } catch (Exception $e) {
         error_log('Get featured products error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Get testimonials
- */
 function getTestimonials($limit = 10) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("SELECT * FROM testimonials WHERE status = 'active' ORDER BY display_order ASC, created_at DESC LIMIT ?");
-        $stmt->execute([$limit]);
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        $collection = $db->selectCollection('testimonials');
+        $cursor = $collection->find(
+            ['status' => 'active'],
+            ['limit' => $limit, 'sort' => ['display_order' => 1, 'created_at' => -1]]
+        );
+        return $cursor->toArray();
+    } catch (Exception $e) {
         error_log('Get testimonials error: ' . $e->getMessage());
         return [];
     }
 }
 
-
-/**
- * Get cart items for current user or session
- */
 function getCartItems($user_id = null) {
-    global $pdo;
+    global $db;
     
     if ($user_id === null && isset($_SESSION['user_id'])) {
         $user_id = $_SESSION['user_id'];
     }
     
     try {
-        if ($user_id) {
-            $stmt = $pdo->prepare("
-                SELECT c.*, p.name, p.price, p.image, p.stock 
-                FROM cart c 
-                INNER JOIN products p ON c.product_id = p.id 
-                WHERE c.user_id = ?
-            ");
-            $stmt->execute([$user_id]);
-        } else {
-            // Use session ID for guest users
-            $session_id = session_id();
-            $stmt = $pdo->prepare("
-                SELECT c.*, p.name, p.price, p.image, p.stock 
-                FROM cart_items c 
-                INNER JOIN products p ON c.product_id = p.id 
-                WHERE c.session_id = ?
-            ");
-            $stmt->execute([$session_id]);
+        $cartCollection = $db->selectCollection($user_id ? 'cart' : 'cart_items');
+        $productsCollection = $db->selectCollection('products');
+        
+        $filter = $user_id ? ['user_id' => $user_id] : ['session_id' => session_id()];
+        $cursor = $cartCollection->find($filter);
+        $cartItems = [];
+        
+        foreach ($cursor as $item) {
+            try {
+                $product = $productsCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($item['product_id'])]);
+                if ($product) {
+                    $cartItems[] = [
+                        'id' => (string)$item['_id'],
+                        'product_id' => $item['product_id'],
+                        'quantity' => $item['quantity'],
+                        'name' => $product['name'],
+                        'price' => $product['price'] instanceof MongoDB\BSON\Decimal128 ? (float)$product['price']->__toString() : (float)$product['price'],
+                        'image' => $product['image'] ?? null,
+                        'stock' => $product['stock'] ?? 0
+                    ];
+                }
+            } catch (Exception $e) {
+                continue;
+            }
         }
-        return $stmt->fetchAll();
-    } catch (PDOException $e) {
+        return $cartItems;
+    } catch (Exception $e) {
         error_log('Get cart items error: ' . $e->getMessage());
         return [];
     }
 }
 
-/**
- * Add item to cart
- */
 function addToCart($product_id, $quantity = 1, $user_id = null) {
-    global $pdo;
+    global $db;
     
     if ($user_id === null && isset($_SESSION['user_id'])) {
         $user_id = $_SESSION['user_id'];
     }
     
     try {
+        $cartCollection = $db->selectCollection($user_id ? 'cart' : 'cart_items');
+        
         if ($user_id) {
-            // Check if product already in cart
-            $stmt = $pdo->prepare("SELECT id, quantity FROM cart WHERE user_id = ? AND product_id = ?");
-            $stmt->execute([$user_id, $product_id]);
-            $existing = $stmt->fetch();
-            
-            if ($existing) {
-                $new_quantity = $existing['quantity'] + $quantity;
-                $stmt = $pdo->prepare("UPDATE cart SET quantity = ? WHERE id = ?");
-                return $stmt->execute([$new_quantity, $existing['id']]);
-            } else {
-                $stmt = $pdo->prepare("INSERT INTO cart (user_id, product_id, quantity) VALUES (?, ?, ?)");
-                return $stmt->execute([$user_id, $product_id, $quantity]);
-            }
+            $filter = ['user_id' => $user_id, 'product_id' => $product_id];
         } else {
-            // Guest user - use session
-            $session_id = session_id();
-            $stmt = $pdo->prepare("SELECT id, quantity FROM cart_items WHERE session_id = ? AND product_id = ?");
-            $stmt->execute([$session_id, $product_id]);
-            $existing = $stmt->fetch();
-            
-            if ($existing) {
-                $new_quantity = $existing['quantity'] + $quantity;
-                $stmt = $pdo->prepare("UPDATE cart_items SET quantity = ? WHERE id = ?");
-                return $stmt->execute([$new_quantity, $existing['id']]);
-            } else {
-                $stmt = $pdo->prepare("INSERT INTO cart_items (session_id, product_id, quantity) VALUES (?, ?, ?)");
-                return $stmt->execute([$session_id, $product_id, $quantity]);
-            }
+            $filter = ['session_id' => session_id(), 'product_id' => $product_id];
         }
-    } catch (PDOException $e) {
+        
+        $existing = $cartCollection->findOne($filter);
+        
+        if ($existing) {
+            $cartCollection->updateOne(
+                ['_id' => $existing['_id']],
+                ['$inc' => ['quantity' => $quantity]]
+            );
+            return true;
+        } else {
+            $doc = $filter;
+            $doc['quantity'] = $quantity;
+            $doc['created_at'] = new MongoDB\BSON\UTCDateTime();
+            $result = $cartCollection->insertOne($doc);
+            return $result->getInsertedCount() > 0;
+        }
+    } catch (Exception $e) {
         error_log('Add to cart error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Remove item from cart
- */
 function removeFromCart($item_id, $user_id = null) {
-    global $pdo;
+    global $db;
     
     if ($user_id === null && isset($_SESSION['user_id'])) {
         $user_id = $_SESSION['user_id'];
     }
     
     try {
+        $cartCollection = $db->selectCollection($user_id ? 'cart' : 'cart_items');
+        
         if ($user_id) {
-            $stmt = $pdo->prepare("DELETE FROM cart WHERE id = ? AND user_id = ?");
-            return $stmt->execute([$item_id, $user_id]);
+            $result = $cartCollection->deleteOne(['_id' => new MongoDB\BSON\ObjectId($item_id), 'user_id' => $user_id]);
         } else {
-            $session_id = session_id();
-            $stmt = $pdo->prepare("DELETE FROM cart_items WHERE id = ? AND session_id = ?");
-            return $stmt->execute([$item_id, $session_id]);
+            $result = $cartCollection->deleteOne(['_id' => new MongoDB\BSON\ObjectId($item_id), 'session_id' => session_id()]);
         }
-    } catch (PDOException $e) {
+        return $result->getDeletedCount() > 0;
+    } catch (Exception $e) {
         error_log('Remove from cart error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Update cart item quantity
- */
 function updateCartQuantity($item_id, $quantity, $user_id = null) {
-    global $pdo;
+    global $db;
     
     if ($user_id === null && isset($_SESSION['user_id'])) {
         $user_id = $_SESSION['user_id'];
@@ -895,23 +817,23 @@ function updateCartQuantity($item_id, $quantity, $user_id = null) {
     }
     
     try {
+        $cartCollection = $db->selectCollection($user_id ? 'cart' : 'cart_items');
+        $filter = ['_id' => new MongoDB\BSON\ObjectId($item_id)];
+        
         if ($user_id) {
-            $stmt = $pdo->prepare("UPDATE cart SET quantity = ? WHERE id = ? AND user_id = ?");
-            return $stmt->execute([$quantity, $item_id, $user_id]);
+            $filter['user_id'] = $user_id;
         } else {
-            $session_id = session_id();
-            $stmt = $pdo->prepare("UPDATE cart_items SET quantity = ? WHERE id = ? AND session_id = ?");
-            return $stmt->execute([$quantity, $item_id, $session_id]);
+            $filter['session_id'] = session_id();
         }
-    } catch (PDOException $e) {
+        
+        $result = $cartCollection->updateOne($filter, ['$set' => ['quantity' => $quantity]]);
+        return $result->getModifiedCount() > 0;
+    } catch (Exception $e) {
         error_log('Update cart quantity error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Get cart total
- */
 function getCartTotal($user_id = null) {
     $items = getCartItems($user_id);
     $total = 0;
@@ -921,93 +843,83 @@ function getCartTotal($user_id = null) {
     return $total;
 }
 
-/**
- * Clear cart
- */
 function clearCart($user_id = null) {
-    global $pdo;
+    global $db;
     
     if ($user_id === null && isset($_SESSION['user_id'])) {
         $user_id = $_SESSION['user_id'];
     }
     
     try {
-        if ($user_id) {
-            $stmt = $pdo->prepare("DELETE FROM cart WHERE user_id = ?");
-            return $stmt->execute([$user_id]);
-        } else {
-            $session_id = session_id();
-            $stmt = $pdo->prepare("DELETE FROM cart_items WHERE session_id = ?");
-            return $stmt->execute([$session_id]);
-        }
-    } catch (PDOException $e) {
+        $cartCollection = $db->selectCollection($user_id ? 'cart' : 'cart_items');
+        $filter = $user_id ? ['user_id' => $user_id] : ['session_id' => session_id()];
+        $result = $cartCollection->deleteMany($filter);
+        return $result->getDeletedCount() > 0;
+    } catch (Exception $e) {
         error_log('Clear cart error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Merge guest cart with user cart after login
- */
 function mergeGuestCart($user_id) {
-    global $pdo;
+    global $db;
     
     $session_id = session_id();
     
     try {
-        // Get guest cart items
-        $stmt = $pdo->prepare("SELECT * FROM cart_items WHERE session_id = ?");
-        $stmt->execute([$session_id]);
-        $guest_items = $stmt->fetchAll();
+        $cartItemsCollection = $db->selectCollection('cart_items');
+        $cartCollection = $db->selectCollection('cart');
+        
+        $guest_items = $cartItemsCollection->find(['session_id' => $session_id])->toArray();
         
         foreach ($guest_items as $item) {
-            // Check if product already in user cart
-            $stmt = $pdo->prepare("SELECT id, quantity FROM cart WHERE user_id = ? AND product_id = ?");
-            $stmt->execute([$user_id, $item['product_id']]);
-            $existing = $stmt->fetch();
+            $existing = $cartCollection->findOne(['user_id' => $user_id, 'product_id' => $item['product_id']]);
             
             if ($existing) {
-                // Update quantity
-                $new_quantity = $existing['quantity'] + $item['quantity'];
-                $stmt = $pdo->prepare("UPDATE cart SET quantity = ? WHERE id = ?");
-                $stmt->execute([$new_quantity, $existing['id']]);
+                $cartCollection->updateOne(
+                    ['_id' => $existing['_id']],
+                    ['$inc' => ['quantity' => $item['quantity']]]
+                );
             } else {
-                // Add to user cart
-                $stmt = $pdo->prepare("INSERT INTO cart (user_id, product_id, quantity) VALUES (?, ?, ?)");
-                $stmt->execute([$user_id, $item['product_id'], $item['quantity']]);
+                $cartCollection->insertOne([
+                    'user_id' => $user_id,
+                    'product_id' => $item['product_id'],
+                    'quantity' => $item['quantity'],
+                    'created_at' => new MongoDB\BSON\UTCDateTime()
+                ]);
             }
         }
         
-        // Clear guest cart
-        $stmt = $pdo->prepare("DELETE FROM cart_items WHERE session_id = ?");
-        $stmt->execute([$session_id]);
-        
+        $cartItemsCollection->deleteMany(['session_id' => $session_id]);
         return true;
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Merge cart error: ' . $e->getMessage());
         return false;
     }
 }
 
-/**
- * Subscribe to newsletter
- */
 function subscribeNewsletter($email) {
-    global $pdo;
+    global $db;
     
     try {
-        $stmt = $pdo->prepare("SELECT id FROM newsletter_subscribers WHERE email = ?");
-        $stmt->execute([$email]);
-        if ($stmt->fetch()) {
+        $collection = $db->selectCollection('newsletter_subscribers');
+        $existing = $collection->findOne(['email' => $email]);
+        
+        if ($existing) {
             return ['success' => false, 'message' => 'Email already subscribed'];
         }
         
-        $stmt = $pdo->prepare("INSERT INTO newsletter_subscribers (email, status) VALUES (?, 'pending')");
-        if ($stmt->execute([$email])) {
+        $result = $collection->insertOne([
+            'email' => $email,
+            'status' => 'pending',
+            'created_at' => new MongoDB\BSON\UTCDateTime()
+        ]);
+        
+        if ($result->getInsertedCount() > 0) {
             return ['success' => true, 'message' => 'Subscription successful!'];
         }
         return ['success' => false, 'message' => 'Subscription failed'];
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Subscribe newsletter error: ' . $e->getMessage());
         return ['success' => false, 'message' => 'Database error'];
     }
