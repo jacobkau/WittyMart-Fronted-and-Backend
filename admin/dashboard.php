@@ -1,12 +1,5 @@
 <?php
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
-
-
-
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
 $stats = getStats();
@@ -28,10 +21,8 @@ $page_title = 'Dashboard';
 <body>
 <?php include "header.php"; ?>
     <div class="admin-wrapper">
-       <?php include "sidebar.php"?>
-        <!-- Main Content -->
+        <?php include "sidebar.php"; ?>
         <main class="admin-main">
-            <!-- Stats Cards -->
             <div class="stats-grid">
                 <div class="stat-card">
                     <div class="stat-icon"><i class="fas fa-box"></i></div>
@@ -63,7 +54,6 @@ $page_title = 'Dashboard';
                 </div>
             </div>
 
-            <!-- Recent Orders -->
             <div class="admin-card">
                 <div class="card-header" style="padding:14px">
                     <h2><i class="fas fa-clock"></i> Recent Orders</h2>
@@ -83,16 +73,28 @@ $page_title = 'Dashboard';
                             </thead>
                             <tbody>
                                 <?php foreach ($recent_orders as $order): ?>
+                                    <?php
+                                        $orderNum = $order['order_number'] ?? ('#' . substr($order['id'] ?? '', -6));
+                                        $createdAt = $order['created_at'] ?? null;
+                                        if ($createdAt instanceof MongoDB\BSON\UTCDateTime) {
+                                            $dateStr = $createdAt->toDateTime()->format('M d, Y');
+                                        } elseif ($createdAt) {
+                                            $t = strtotime((string)$createdAt);
+                                            $dateStr = $t ? date('M d, Y', $t) : '—';
+                                        } else {
+                                            $dateStr = '—';
+                                        }
+                                    ?>
                                     <tr>
-                                        <td>#<?php echo htmlspecialchars($order['id']); ?></td>
+                                        <td>#<?php echo htmlspecialchars($orderNum); ?></td>
                                         <td><?php echo htmlspecialchars($order['customer_name'] ?? 'Guest'); ?></td>
-                                        <td><?php echo formatPrice($order['total']); ?></td>
+                                        <td><?php echo formatPrice($order['total'] ?? 0); ?></td>
                                         <td>
-                                            <span class="badge <?php echo getStatusBadge($order['status']); ?>">
-                                                <?php echo ucfirst(htmlspecialchars($order['status'])); ?>
+                                            <span class="badge <?php echo getStatusBadge($order['status'] ?? 'pending'); ?>">
+                                                <?php echo ucfirst(htmlspecialchars($order['status'] ?? 'pending')); ?>
                                             </span>
                                         </td>
-                                        <td><?php echo date('M d, Y', strtotime($order['created_at'])); ?></td>
+                                        <td><?php echo $dateStr; ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>
