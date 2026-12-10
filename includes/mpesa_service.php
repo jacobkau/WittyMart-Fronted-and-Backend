@@ -1,8 +1,4 @@
 <?php
-/**
- * M-Pesa Daraja API Service
- * Handles OAuth token generation and STK Push initiation.
- */
 
 class MpesaService
 {
@@ -11,11 +7,10 @@ class MpesaService
     private $shortcode;
     private $passkey;
     private $callbackUrl;
-    private $environment; // 'sandbox' or 'production'
+    private $environment;
 
     public function __construct()
     {
-        // Load from environment variables (set these in Render/.env)
         $this->consumerKey    = getenv('MPESA_CONSUMER_KEY') ?: '';
         $this->consumerSecret = getenv('MPESA_CONSUMER_SECRET') ?: '';
         $this->shortcode      = getenv('MPESA_SHORTCODE') ?: '';
@@ -24,9 +19,6 @@ class MpesaService
         $this->environment    = getenv('MPESA_ENVIRONMENT') ?: 'sandbox';
     }
 
-    /**
-     * Get the base URL for the API
-     */
     private function baseUrl()
     {
         return $this->environment === 'production'
@@ -34,9 +26,6 @@ class MpesaService
             : 'https://sandbox.safaricom.co.ke';
     }
 
-    /**
-     * Generate OAuth access token
-     */
     public function getAccessToken()
     {
         $url = $this->baseUrl() . '/oauth/v1/generate?grant_type=client_credentials';
@@ -71,15 +60,6 @@ class MpesaService
         return $data['access_token'];
     }
 
-    /**
-     * Initiate STK Push (Lipa Na M-Pesa Online)
-     *
-     * @param string $phone    Customer phone in 2547XXXXXXXX format
-     * @param int    $amount   Amount in KES (whole numbers only)
-     * @param string $reference Account reference (max 12 chars)
-     * @param string $description Transaction description
-     * @return array|null      Response with CheckoutRequestID or null on failure
-     */
     public function stkPush($phone, $amount, $reference, $description = 'Payment')
     {
         $accessToken = $this->getAccessToken();
@@ -89,7 +69,6 @@ class MpesaService
 
         $url = $this->baseUrl() . '/mpesa/stkpush/v1/processrequest';
 
-        // Generate timestamp and password
         $timestamp = date('YmdHis');
         $password  = base64_encode($this->shortcode . $this->passkey . $timestamp);
 
@@ -139,9 +118,6 @@ class MpesaService
         return $data;
     }
 
-    /**
-     * Normalize phone number to 2547XXXXXXXX format
-     */
     public static function normalizePhone($phone)
     {
         $phone = preg_replace('/[^0-9]/', '', $phone);
