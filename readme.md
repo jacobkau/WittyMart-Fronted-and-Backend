@@ -2,7 +2,7 @@
 
 > **Smart Shopping for Witty Minds!**
 
-A full-featured e-commerce platform built with PHP, PostgreSQL, and Cloudinary, powering product management, cart, checkout, M-Pesa payments, admin dashboards, and more.
+A full-featured e-commerce platform built with PHP, MongoDB, and Cloudinary, powering product management, cart, checkout, M-Pesa payments, admin dashboards, and more.
 
 ---
 
@@ -48,15 +48,15 @@ WittyMart is a modern e-commerce platform tailored for the Kenyan market. It sup
 
 | Layer | Technology |
 |---|---|
-| Backend | PHP 8.x (procedural + PDO) |
-| Database | PostgreSQL (hosted on Render) |
+| Backend | PHP 8.x (procedural, MongoDB driver + library) |
+| Database | MongoDB (MongoDB Atlas or self-hosted) |
 | Frontend | Vanilla HTML, CSS, JavaScript (no framework) |
 | Image CDN | Cloudinary |
 | Payments | Safaricom M-Pesa Daraja (STK Push + Callbacks) |
 | Email | EmailJS (server-side REST) |
 | Forms | Formspree |
-| Hosting | Render (web service + managed Postgres) |
-| Composer packages | `cloudinary/cloudinary_php` |
+| Hosting | Render (web service + MongoDB Atlas) |
+| Composer packages | `mongodb/mongodb`, `cloudinary/cloudinary_php` |
 
 ---
 
@@ -138,7 +138,7 @@ wittymart/
 ├── includes/
 │   ├── ajax.php                    # Shared AJAX endpoints
 │   ├── cloudinary_helper.php       # Cloudinary upload/delete helpers
-│   ├── config.php                  # DB, session, auth, logging, helpers
+│   ├── config.php                  # MongoDB, session, auth, logging, helpers
 │   ├── emailjs.php                 # Server-side EmailJS mailer
 │   ├── invoice_pdf.php             # PDF generation
 │   └── mpesa_service.php           # Safaricom Daraja API wrapper
@@ -149,7 +149,7 @@ wittymart/
 ├── about.php
 ├── cart.php
 ├── checkout.php
-├── contact-submit.php
+├── contact_sub.php
 ├── contact.php
 ├── footer.php
 ├── header.php
@@ -158,8 +158,10 @@ wittymart/
 ├── logout.php
 ├── mpesa_callback.php              # Safaricom callback handler
 ├── order_confirmation.php
+├── order_details.php
 ├── orders.php
 ├── product.php
+├── profile.php
 ├── receipt.php
 ├── shop.php
 ├── sidebar.php
@@ -172,7 +174,7 @@ wittymart/
 ├── script.js
 ├── admin.css
 ├── homestyle.css
-├── install.php                     # Database installer
+├── install.php                     # MongoDB collection/index installer
 ├── composer.json
 └── README.md
 ```
@@ -181,9 +183,9 @@ wittymart/
 
 ## Requirements
 
-- PHP 8.0 or higher (with PDO, cURL, mbstring extensions)
-- PostgreSQL 13 or higher
-- Composer (for Cloudinary SDK)
+- PHP 8.0 or higher (with `mongodb`, `curl`, `mbstring` extensions)
+- MongoDB 5.0 or higher (local, or MongoDB Atlas free tier)
+- Composer (for MongoDB driver library and Cloudinary SDK)
 - Node / npm — not required
 - Modern browser — Chrome, Firefox, Safari, Edge
 
@@ -204,10 +206,10 @@ cd wittymart
 composer install
 ```
 
-If you don't have a `composer.json` yet, create one:
+If you don't have a `composer.json` yet:
 
 ```bash
-composer require cloudinary/cloudinary_php
+composer require mongodb/mongodb cloudinary/cloudinary_php
 ```
 
 ### 3. Configure environment variables
@@ -222,7 +224,7 @@ See [Environment Variables](#environment-variables) below for the full list.
 
 ### 4. Run the database installer
 
-Create and Visit `https://your-domain/install.php` once to create tables and seed default data.
+Visit `https://your-domain/install.php` once to create indexes and seed default data.
 
 **Delete `install.php` after running it in production.**
 
@@ -236,7 +238,7 @@ Set these in your hosting environment (Render dashboard → Environment tab):
 
 | Variable | Description | Example |
 |---|---|---|
-| `DATABASE_URL` | Postgres connection string | `postgres://user:pass@host:5432/db` |
+| `MONGODB_URI` | MongoDB connection string | `mongodb+srv://user:pass@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority` |
 
 ### Cloudinary (image hosting)
 
@@ -277,43 +279,58 @@ Set these in your hosting environment (Render dashboard → Environment tab):
 
 ## Database Setup
 
-### 1. Create a PostgreSQL database
+### 1. Create a MongoDB database
 
-On Render: **New → PostgreSQL**, then copy the **Internal Database URL** into `DATABASE_URL`.
+**Option A — MongoDB Atlas (recommended)**
+
+1. Sign up at [mongodb.com/atlas](https://www.mongodb.com/atlas)
+2. Create a free M0 cluster
+3. Create a database user
+4. Whitelist `0.0.0.0/0` (or your host's IPs)
+5. Copy the **connection string** into `MONGODB_URI`
+
+**Option B — Local MongoDB**
+
+Install MongoDB Community Server and use:
+
+```
+mongodb://localhost:27017
+```
+
+The app automatically selects the `wittymart` database.
 
 ### 2. Run the installer
 
 Visit `https://your-domain/install.php`.
 
-The installer creates the following tables if missing:
+The installer creates the following collections (and their indexes):
 
-| Table | Purpose |
-|---|---|
-| `users` | Customer and admin accounts |
-| `products` | Product catalog |
-| `product_images` | Multi-image gallery per product |
-| `categories` | Product categories |
-| `suppliers` | Supplier records |
-| `cart` | Per-user cart items |
-| `cart_items` | Guest cart items (session-based) |
-| `wishlist` | User wishlists |
-| `orders` | Order headers |
-| `order_items` | Order line items |
-| `user_addresses` | Customer delivery addresses |
-| `coupons` | Discount codes |
-| `coupon_usages` | Coupon redemption log |
-| `newsletter_subscribers` | Newsletter signups |
-| `contact_us` | Contact form submissions |
-| `activity_logs` | System-wide audit trail |
-| `featured_products` | Home-page pinned products |
-| `slider_images` | Hero slider images |
-| `testimonials` | Customer reviews |
-| `reviews` | Product reviews |
-| `settings` | Key/value app settings |
+| Collection | Purpose | Indexed fields |
+|---|---|---|
+| `users` | Customer and admin accounts | `email` (unique) |
+| `products` | Product catalog | `category_id`, `status`, `created_at` |
+| `product_images` | Multi-image gallery per product | `product_id`, `display_order` |
+| `categories` | Product categories | `name` |
+| `suppliers` | Supplier records | `name` |
+| `cart` | Per-user cart items | `user_id`, `product_id` (compound unique) |
+| `wishlist` | User wishlists | `user_id`, `product_id` (compound unique) |
+| `orders` | Order headers | `user_id`, `order_number` (unique), `mpesa_checkout_id`, `created_at` |
+| `order_items` | Order line items | `order_id` |
+| `user_addresses` | Customer delivery addresses | `user_id` |
+| `coupons` | Discount codes | `code` (unique), `status` |
+| `coupon_usages` | Coupon redemption log | `coupon_id`, `user_id` |
+| `newsletter_subscribers` | Newsletter signups | `email` (unique) |
+| `contact_us` | Contact form submissions | `status`, `created_at` |
+| `activity_logs` | System-wide audit trail | `user_id`, `action`, `created_at` |
+| `featured_products` | Home-page pinned products | `product_id`, `display_order` |
+| `slider_images` | Hero slider images | `status`, `display_order` |
+| `testimonials` | Customer reviews | `status`, `display_order` |
+| `reviews` | Product reviews | `product_id`, `user_id` |
+| `settings` | Key/value app settings | `key` (unique) |
 
 ### 3. Delete `install.php`
 
-After successful setup, remove it:
+After successful setup:
 
 ```bash
 rm install.php
@@ -322,8 +339,6 @@ rm install.php
 ---
 
 ## Running Locally
-
-If you're developing locally:
 
 ```bash
 # Start PHP's built-in server
@@ -360,10 +375,13 @@ git push origin main
 - **Build Command**: `composer install --no-dev --optimize-autoloader`
 - **Start Command**: Render auto-detects; if not, use `php -S 0.0.0.0:$PORT`
 
-### 3. Create a Render Postgres database
+### 3. Create a MongoDB Atlas cluster
 
-- **New → PostgreSQL** (free tier works)
-- Copy the **Internal Database URL** and set as `DATABASE_URL` in the web service's environment
+- **Sign up** at [MongoDB Atlas](https://www.mongodb.com/atlas)
+- Create a free **M0** cluster
+- **Database Access** → create a user
+- **Network Access** → allow `0.0.0.0/0` (or Render's egress IPs)
+- Copy the **connection string** and set it as `MONGODB_URI` in the web service's environment
 
 ### 4. Set all environment variables
 
@@ -375,7 +393,7 @@ Render auto-deploys on every push to `main`.
 
 ### 6. Visit `/install.php` once
 
-To create tables and seed data.
+To create indexes and seed data.
 
 ---
 
@@ -383,10 +401,14 @@ To create tables and seed data.
 
 Access at `https://your-domain/admin/`.
 
-Login with the admin account created during registration. To promote a user to admin, run:
+Login with the admin account created during registration. To promote a user to admin, update the user document in MongoDB:
 
-```sql
-UPDATE users SET role = 'admin' WHERE email = 'your@email.com';
+```javascript
+// MongoDB Shell or Compass
+db.users.updateOne(
+  { email: "your@email.com" },
+  { $set: { is_admin: true, role: "admin" } }
+)
 ```
 
 ### Admin Sections
@@ -492,13 +514,13 @@ Triple braces tell EmailJS: "don't escape this, it's trusted HTML." Double brace
 
 ### How Images Are Stored
 
-Each product has:
+Each product document has:
 
-- `products.image` — local fallback filename (e.g. `1686743812_widget.jpg`)
-- `products.image_url` — full Cloudinary URL (used in production)
-- `products.image_public_id` — Cloudinary public ID (for deletion)
+- `image` — local fallback filename (e.g. `1686743812_widget.jpg`)
+- `image_url` — full Cloudinary URL (used in production)
+- `image_public_id` — Cloudinary public ID (for deletion)
 
-Additional gallery images live in `product_images` (product_id, image_url, image_public_id, display_order, is_primary).
+Additional gallery images live in the `product_images` collection (`product_id`, `image_url`, `image_public_id`, `display_order`, `is_primary`).
 
 ### Upload Flow
 
@@ -525,8 +547,8 @@ Two integrations use Formspree:
 
 | Form | Endpoint | Handler |
 |---|---|---|
-| Newsletter subscribe | `subscribe.php` | Saves to DB and forwards to Formspree |
-| Contact form | `contact-submit.php` | Saves to `contact_us` and forwards to Formspree |
+| Newsletter subscribe | `subscribe.php` | Saves to `newsletter_subscribers` and forwards to Formspree |
+| Contact form | `contact_sub.php` | Saves to `contact_us` and forwards to Formspree |
 
 ### Newsletter Flow
 
@@ -534,8 +556,8 @@ Two integrations use Formspree:
 Footer form → POST /subscribe.php (JSON: { email })
     ↓
 subscribe.php
-    ├─→ INSERT INTO newsletter_subscribers
-    └─→ cURL POST to Formspree (server-side)
+    ├→ insertOne into newsletter_subscribers
+    └→ cURL POST to Formspree (server-side)
     ↓
 Return { success: true }
 ```
@@ -543,11 +565,11 @@ Return { success: true }
 ### Contact Flow
 
 ```
-Contact form → POST /contact-submit.php (JSON: { name, email, message })
+Contact form → POST /contact_sub.php (JSON: { name, email, message })
     ↓
-contact-submit.php
-    ├─→ INSERT INTO contact_us
-    └─→ cURL POST to Formspree (server-side)
+contact_sub.php
+    ├→ insertOne into contact_us
+    └→ cURL POST to Formspree (server-side)
     ↓
 Return { success: true }
 ```
@@ -556,7 +578,7 @@ Return { success: true }
 
 ## Activity Logging
 
-Every meaningful action is logged to `activity_logs`:
+Every meaningful action is logged to the `activity_logs` collection:
 
 | Action | Triggered by |
 |---|---|
@@ -622,11 +644,38 @@ grep -rn "function X" --include="*.php" .
 
 Keep only the definition in `includes/config.php` (or your central helpers file). All other files should just `require_once 'includes/config.php'`.
 
-### Database connection error on Render
+### MongoDB connection error on Render
 
-- Verify `DATABASE_URL` is set (Render Environment tab)
-- For Render's managed Postgres, use the **Internal Database URL** (not External)
-- Check that SSL is enabled (Render requires it by default)
+- Verify `MONGODB_URI` is set (Render Environment tab)
+- Ensure the Atlas cluster allows connections from `0.0.0.0/0` (or the correct IPs) in **Network Access**
+- Check that the user in the URI has `readWrite` on the `wittymart` database
+- If using Atlas, add `?retryWrites=true&w=majority` to the URI
+- Check PHP error log for `MongoDB\Driver\Exception\ConnectionTimeoutException`
+
+### "Class 'MongoDB\Client' not found"
+
+Composer dependencies aren't installed, or the autoloader isn't loaded. Run:
+
+```bash
+composer install
+```
+
+Make sure the `mongodb` PHP extension is installed (`php -m | grep mongodb`).
+
+### "Call to undefined method MongoDB\Collection..."
+
+Make sure your `mongodb/mongodb` Composer package is at least **v1.15** (for newer method signatures). Run:
+
+```bash
+composer update mongodb/mongodb
+```
+
+### Transactions fail: "Transaction numbers are only allowed on a replica set member or mongos"
+
+Your MongoDB is running as a **standalone** server. Transactions require a **replica set**. Options:
+
+- Use MongoDB Atlas (free M0 is a replica set by default)
+- Convert a local standalone `mongod` to a single-node replica set (add `replSet` to `mongod.conf` and run `rs.initiate()`)
 
 ### Cloudinary uploads fail
 
@@ -676,8 +725,10 @@ The badge is updated via `/cart.php?action=get_cart_count`. If it's stuck:
 
 ### Coding Standards
 
-- **PHP**: PSR-12 where practical
-- **SQL**: Always use prepared statements, never concatenate user input
+- **PHP**: PSR-12 where practical; always use `MongoDB\BSON\ObjectId` for `_id` lookups; never trust `$_GET`/`$_POST` IDs directly
+- **MongoDB**: Always convert IDs with `new MongoDB\BSON\ObjectId($id)` inside a try/catch (invalid IDs throw); store prices as numbers (or `Decimal128` for large precision); use `UTCDateTime` for all timestamps
+- **Queries**: Use projections (`['projection' => ['field' => 1]]`) to avoid fetching full documents when only a few fields are needed
+- **Transactions**: Wrap multi-collection writes in `$client->startSession()` + `withTransaction()`; they require a replica set
 - **JS**: No global variables; use IIFEs or modules
 - **CSS**: Mobile-first; use CSS custom properties for theme colors
 
@@ -724,6 +775,9 @@ SOFTWARE.
 
 ## Related Resources
 
+- [MongoDB PHP Library](https://www.mongodb.com/docs/php-library/current/)
+- [MongoDB PHP Driver](https://www.mongodb.com/docs/drivers/php/)
+- [MongoDB Atlas](https://www.mongodb.com/atlas)
 - [Safaricom Daraja API Docs](https://developer.safaricom.co.ke/docs)
 - [Cloudinary PHP SDK](https://cloudinary.com/documentation/php_integration)
 - [EmailJS REST API](https://www.emailjs.com/docs/rest-api/send/)
@@ -733,3 +787,5 @@ SOFTWARE.
 ---
 
 **If WittyMart helps you, consider giving it a star on GitHub.**
+
+---
