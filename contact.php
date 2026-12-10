@@ -15,13 +15,11 @@ require_once 'includes/config.php';
     <?php include "header.php"; ?>
     <?php include "sidebar.php"; ?>
 
-    <!-- Main Content -->
     <main>
         <section class="contact-section">
             <h1>Contact <span>Us</span></h1>
             <p>We'd love to hear from you! Whether you have a question, or a feedback, please, reach out to us using the form below.</p>
 
-            <!-- Contact Info -->
             <div class="contact-info">
                 <article>
                     <i class="fas fa-envelope"></i>
@@ -40,7 +38,6 @@ require_once 'includes/config.php';
                 </article>
             </div>
 
-            <!-- Contact Form -->
             <form class="contact-form" id="contactForm" onsubmit="return handleContactForm(event)">
                 <p id="form-status" class="form-status"></p>
 
@@ -58,7 +55,6 @@ require_once 'includes/config.php';
                 </button>
             </form>
 
-            <!-- Map -->
             <div class="map-placeholder">
                 <h2>Find Us <span>Here</span></h2>
                 <div class="map-box">
@@ -76,9 +72,6 @@ require_once 'includes/config.php';
     <?php include "footer.php"; ?>
 
     <script>
-    // ============================================
-    // CONTACT FORM 
-    // ============================================
     function handleContactForm(event) {
         event.preventDefault();
 
@@ -89,11 +82,9 @@ require_once 'includes/config.php';
         const status  = document.getElementById('form-status');
         const btn     = document.getElementById('contactSubmitBtn');
 
-        // Reset status
         status.className = 'form-status';
         status.textContent = '';
 
-        // Client-side validation
         if (!name.value.trim() || !email.value.trim() || !message.value.trim()) {
             status.className = 'form-status error';
             status.textContent = 'Failed Please fill in all fields.';
@@ -157,7 +148,6 @@ require_once 'includes/config.php';
     }
     </script>
 
-    <!-- Optional: keep script.js if it has other page logic -->
     <script src="script.js"></script>
 </body>
 </html>
