@@ -1,17 +1,10 @@
 <?php
-// ============================================
-// WITTYMART PDF INVOICE GENERATOR
-// Requires FPDF: composer require setasign/fpdf
-// ============================================
+
 require_once __DIR__ . '/../vendor/autoload.php';
 
-/**
- * Extend FPDF with RoundedRect + Circle helpers.
- */
 if (!class_exists('WittyFPDF')) {
     class WittyFPDF extends FPDF
     {
-        // ---------- Rounded rectangle ----------
         public function RoundedRect($x, $y, $w, $h, $r, $style = '')
         {
             $k = $this->k;
@@ -60,7 +53,6 @@ if (!class_exists('WittyFPDF')) {
             ));
         }
 
-        // ---------- Circle ----------
         public function Circle($x, $y, $r, $style = 'D')
         {
             $this->Ellipse($x, $y, $r, $r, $style);
@@ -103,9 +95,6 @@ if (!class_exists('WittyFPDF')) {
     }
 }
 
-/**
- * Generate a single-page, professionally-styled PDF invoice.
- */
 if (!function_exists('generateInvoicePDF')) {
     function generateInvoicePDF($order, $items, $user)
     {
@@ -113,11 +102,7 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->AddPage();
         $pdf->SetAutoPageBreak(false);   
 
-        // ============================================
-        // BRAND COLORS (matched to the logo seal #0a5c3f)
-        // ============================================
         $primary    = [10, 92, 63];     
-        $primaryRgb = '#0a5c3f';       
         $greyLight  = [245, 247, 250];  
         $greyBorder = [225, 228, 232];  
         $greyText   = [110, 115, 125]; 
@@ -125,27 +110,16 @@ if (!function_exists('generateInvoicePDF')) {
         $success    = [40, 167, 69];    
         $white      = [255, 255, 255];
 
-        // ============================================
-        // HEADER BAND 
-        // ============================================
         $pdf->SetFillColor($primary[0], $primary[1], $primary[2]);
         $pdf->Rect(0, 0, 210, 30, 'F');
 
-        // ============================================
-        // LOGO 
-        // ============================================
         $logoPath = __DIR__ . '/../images/wittymart-logo.png';
         if (file_exists($logoPath)) {
-            // White circular backdrop behind the logo so it pops on the green band
             $pdf->SetFillColor($white[0], $white[1], $white[2]);
             $pdf->Circle(23, 15, 10.5, 'F');
-            // Logo image on top
             $pdf->Image($logoPath, 13.5, 5.5, 19, 19);
         }
 
-        // ============================================
-        // BRAND NAME
-        // ============================================
         $pdf->SetFont('Arial', 'B', 20);
         $pdf->SetTextColor($white[0], $white[1], $white[2]);
         $pdf->SetXY(38, 7);
@@ -155,9 +129,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->SetXY(38, 16);
         $pdf->Cell(90, 4, 'Smart Shopping for Witty Minds', 0, 0, 'L');
 
-        // ============================================
-        // "INVOICE" title
-        // ============================================
         $pdf->SetFont('Arial', 'B', 16);
         $pdf->SetXY(120, 7);
         $pdf->Cell(75, 8, 'INVOICE', 0, 0, 'R');
@@ -166,9 +137,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->SetXY(120, 16);
         $pdf->Cell(75, 4, 'Order #' . $order['order_number'], 0, 0, 'R');
 
-        // ============================================
-        // FROM / BILL TO (Y=38)
-        // ============================================
         $pdf->SetFont('Arial', 'B', 8);
         $pdf->SetTextColor($greyText[0], $greyText[1], $greyText[2]);
         $pdf->SetXY(15, 38);
@@ -185,7 +153,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->SetXY(15, 54);
         $pdf->Cell(90, 4, 'wittyhighbrowtechnologies@gmail.com', 0, 0, 'L');
 
-        // BILL TO
         $pdf->SetFont('Arial', 'B', 8);
         $pdf->SetTextColor($greyText[0], $greyText[1], $greyText[2]);
         $pdf->SetXY(120, 38);
@@ -197,7 +164,6 @@ if (!function_exists('generateInvoicePDF')) {
         $recipient = $order['delivery_recipient'] ?? ($user['name'] ?? 'Customer');
         $pdf->Cell(75, 5, $recipient, 0, 0, 'L');
 
-        // Payment phone priority: mpesa_phone > delivery_phone > user.phone
         $paymentPhone = '';
         if (!empty($order['mpesa_phone']))        $paymentPhone = $order['mpesa_phone'];
         elseif (!empty($order['delivery_phone'])) $paymentPhone = $order['delivery_phone'];
@@ -213,9 +179,6 @@ if (!function_exists('generateInvoicePDF')) {
             $pdf->Cell(75, 4, $user['email'], 0, 0, 'L');
         }
 
-        // ============================================
-        // META GRID (Y=64)
-        // ============================================
         $meta = [
             ['Invoice Date',   date('M d, Y', strtotime($order['created_at']))],
             ['Status',         ucfirst($order['status'])],
@@ -246,9 +209,6 @@ if (!function_exists('generateInvoicePDF')) {
             $pdf->Cell($boxW - 6, 5, $m[1], 0, 0, 'L');
         }
 
-        // ============================================
-        // DELIVERY ADDRESS (Y=82)
-        // ============================================
         $y = 82;
 
         if (!empty($order['shipping_address']) || !empty($order['delivery_county'])) {
@@ -274,9 +234,6 @@ if (!function_exists('generateInvoicePDF')) {
             $y += 3;
         }
 
-        // ============================================
-        // ITEMS TABLE
-        // ============================================
         $pdf->SetY($y);
 
         $pdf->SetFillColor($primary[0], $primary[1], $primary[2]);
@@ -294,7 +251,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->SetTextColor($darkText[0], $darkText[1], $darkText[2]);
         $pdf->SetDrawColor($greyBorder[0], $greyBorder[1], $greyBorder[2]);
 
-        // Cap visible rows so totals + notice + footer always fit on one page
         $maxRows = 10;
         $row = 0;
         foreach ($items as $it) {
@@ -320,9 +276,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->SetX(15);
         $pdf->Cell(180, 0, '', 'T', 1);
 
-        // ============================================
-        // TOTALS BLOCK
-        // ============================================
         $pdf->Ln(3);
 
         $subtotal = $order['total'] - ($order['shipping_fee'] ?? 0);
@@ -334,7 +287,6 @@ if (!function_exists('generateInvoicePDF')) {
 
         $totalsX = 120;
 
-        // Subtotal
         $pdf->SetX($totalsX);
         $pdf->SetFont('Arial', '', 8.5);
         $pdf->SetTextColor($darkText[0], $darkText[1], $darkText[2]);
@@ -343,7 +295,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->Cell(40, 6, '  Subtotal', 'LR', 0, 'L', false);
         $pdf->Cell(35, 6, 'Ksh ' . number_format($subtotal, 0) . '  ', 'LR', 1, 'R', false);
 
-        // Discount
         if ($discount > 0) {
             $pdf->SetTextColor($success[0], $success[1], $success[2]);
             $pdf->SetX($totalsX);
@@ -354,7 +305,6 @@ if (!function_exists('generateInvoicePDF')) {
             $pdf->Cell(35, 6, '-Ksh ' . number_format($discount, 0) . '  ', 'LR', 1, 'R', false);
         }
 
-        // Shipping
         $pdf->SetTextColor($darkText[0], $darkText[1], $darkText[2]);
         $pdf->SetX($totalsX);
         $pdf->SetFont('Arial', '', 8.5);
@@ -363,7 +313,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->Cell(40, 6, '  Shipping', 'LR', 0, 'L', false);
         $pdf->Cell(35, 6, 'Ksh ' . number_format($shipping, 0) . '  ', 'LR', 1, 'R', false);
 
-        // Grand Total — highlighted with the brand green
         $pdf->SetX($totalsX);
         $pdf->SetFont('Arial', 'B', 10.5);
         $pdf->SetTextColor($white[0], $white[1], $white[2]);
@@ -372,9 +321,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->Cell(40, 9, '  TOTAL', 1, 0, 'L', true);
         $pdf->Cell(35, 9, 'Ksh ' . number_format($order['total'], 0) . '  ', 1, 1, 'R', true);
 
-        // ============================================
-        // THANK YOU NOTICE
-        // ============================================
         $pdf->Ln(6);
 
         $noticeY = $pdf->GetY();
@@ -392,9 +338,6 @@ if (!function_exists('generateInvoicePDF')) {
         $pdf->SetXY(20, $noticeY + 8.5);
         $pdf->Cell(170, 4.5, 'For questions about this invoice, contact wittyhighbrowtechnologies@gmail.com', 0, 0, 'L');
 
-        // ============================================
-        // FOOTER
-        // ============================================
         $pdf->SetY(-15);
         $pdf->SetDrawColor($greyBorder[0], $greyBorder[1], $greyBorder[2]);
         $pdf->Line(15, $pdf->GetY(), 195, $pdf->GetY());
