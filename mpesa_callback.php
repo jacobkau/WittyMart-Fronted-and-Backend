@@ -1,20 +1,14 @@
 <?php
-// ============================================
-// M-PESA STK PUSH CALLBACK HANDLER
-// Receives the async result of the STK push from Safaricom.
-// ============================================
 require_once 'includes/config.php';
 
 $rawPayload = file_get_contents('php://input');
-error_log('=== MPESA CALLBACK HIT ===');
-error_log('IP: ' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+error_log('=== MPESA CALLBACK HIT === IP: ' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
 error_log('RAW: ' . $rawPayload);
 
 header('Content-Type: application/json');
 
 $payload = json_decode($rawPayload, true);
 
-// Always return 200 for malformed payloads so Safaricom doesn't retry endlessly
 if (!$payload || !isset($payload['Body']['stkCallback'])) {
     error_log('M-Pesa Callback: malformed payload');
     http_response_code(200);
@@ -37,30 +31,30 @@ if ($checkoutRequestId === '') {
 }
 
 try {
-    // Match order by mpesa_checkout_id (primary), fall back to payment_reference (legacy)
-    $stmt = $pdo->prepare("
-        SELECT id, order_number, payment_status
-        FROM orders
-        WHERE mpesa_checkout_id = ? OR payment_reference = ?
-        LIMIT 1
-    ");
-    $stmt->execute([$checkoutRequestId, $checkoutRequestId]);
-    $order = $stmt->fetch(PDO::FETCH_ASSOC);
+    $ordersColl = $db->selectCollection('orders');
+
+    $order = $ordersColl->findOne([
+        '$or' => [
+            ['mpesa_checkout_id'  => $checkoutRequestId],
+            ['payment_reference'  => $checkoutRequestId],
+        ],
+    ]);
 
     if (!$order) {
         error_log("M-Pesa Callback: NO ORDER for CheckoutRequestID {$checkoutRequestId}");
 
-        // Dump recent orders to help diagnose (remove in production if noisy)
         try {
-            $recent = $pdo->query("
-                SELECT id, order_number, mpesa_checkout_id, payment_status
-                FROM orders
-                ORDER BY id DESC
-                LIMIT 5
-            ")->fetchAll(PDO::FETCH_ASSOC);
+            $recent = [];
+            foreach ($ordersColl->find([], ['limit' => 5, 'sort' => ['_id' => -1]]) as $r) {
+                $recent[] = [
+                    'id'                => (string)$r['_id'],
+                    'order_number'      => $r['order_number'] ?? null,
+                    'mpesa_checkout_id' => $r['mpesa_checkout_id'] ?? null,
+                    'payment_status'    => $r['payment_status'] ?? null,
+                ];
+            }
             error_log('M-Pesa Callback: recent orders = ' . json_encode($recent));
-        } catch (PDOException $e) {
-            // ignore
+        } catch (Exception $e) {
         }
 
         http_response_code(200);
@@ -68,75 +62,65 @@ try {
         exit();
     }
 
-    error_log("M-Pesa Callback: matched order id={$order['id']} number={$order['order_number']}");
+    $orderIdStr = (string)$order['_id'];
+    $orderNum   = $order['order_number'] ?? '';
+    error_log("M-Pesa Callback: matched order id={$orderIdStr} number={$orderNum}");
 
-    // Already processed? Don't overwrite a paid order if Safaricom retries
-    if ($order['payment_status'] === 'paid') {
-        error_log("M-Pesa Callback: order {$order['order_number']} already paid — skipping");
+    if (($order['payment_status'] ?? '') === 'paid') {
+        error_log("M-Pesa Callback: order {$orderNum} already paid — skipping");
         http_response_code(200);
         echo json_encode(['ResultCode' => 0, 'ResultDesc' => 'Accepted']);
         exit();
     }
 
     if ((int)$resultCode === 0) {
-        // ---- SUCCESS ----
         $metadata = $callback['CallbackMetadata']['Item'] ?? [];
         $receipt  = '';
-        $amount   = null;
-        $phone    = null;
 
         foreach ($metadata as $item) {
-            $name = $item['Name'] ?? '';
-            switch ($name) {
-                case 'MpesaReceiptNumber': $receipt = $item['Value'] ?? ''; break;
-                case 'Amount':             $amount  = $item['Value'] ?? null; break;
-                case 'PhoneNumber':        $phone   = $item['Value'] ?? null; break;
+            if (($item['Name'] ?? '') === 'MpesaReceiptNumber') {
+                $receipt = $item['Value'] ?? '';
+                break;
             }
         }
 
         if ($receipt === '') {
-            // Rare but possible — still mark paid using CRI as fallback receipt
             $receipt = $checkoutRequestId;
-            error_log("M-Pesa Callback: no receipt number in metadata for {$checkoutRequestId}, using CRI");
+            error_log("M-Pesa Callback: no receipt in metadata for {$checkoutRequestId}, using CRI");
         }
 
-        $upd = $pdo->prepare("
-            UPDATE orders
-            SET payment_status    = 'paid',
-                payment_reference = ?,
-                mpesa_receipt     = ?,
-                paid_at           = NOW(),
-                status            = 'processing',
-                updated_at        = NOW()
-            WHERE id = ?
-        ");
-        $upd->execute([$receipt, $receipt, $order['id']]);
+        $res = $ordersColl->updateOne(
+            ['_id' => $order['_id']],
+            ['$set' => [
+                'payment_status'    => 'paid',
+                'payment_reference' => $receipt,
+                'mpesa_receipt'     => $receipt,
+                'paid_at'           => new MongoDB\BSON\UTCDateTime(),
+                'status'            => 'processing',
+                'updated_at'        => new MongoDB\BSON\UTCDateTime(),
+            ]]
+        );
 
-        error_log("M-Pesa Callback: PAID. rowsAffected={$upd->rowCount()} receipt={$receipt} for order {$order['order_number']}");
-
+        error_log("M-Pesa Callback: PAID. modified={$res->getModifiedCount()} receipt={$receipt} for order {$orderNum}");
     } else {
-        // ---- FAILED / CANCELLED ----
-        $upd = $pdo->prepare("
-            UPDATE orders
-            SET payment_status          = 'failed',
-                payment_failure_reason  = ?,
-                updated_at              = NOW()
-            WHERE id = ?
-        ");
-        $upd->execute([substr($resultDesc, 0, 255), $order['id']]);
+        $res = $ordersColl->updateOne(
+            ['_id' => $order['_id']],
+            ['$set' => [
+                'payment_status'         => 'failed',
+                'payment_failure_reason' => substr($resultDesc, 0, 255),
+                'updated_at'             => new MongoDB\BSON\UTCDateTime(),
+            ]]
+        );
 
-        error_log("M-Pesa Callback: FAILED. rowsAffected={$upd->rowCount()} Code={$resultCode} Desc={$resultDesc} for order {$order['order_number']}");
+        error_log("M-Pesa Callback: FAILED. modified={$res->getModifiedCount()} Code={$resultCode} Desc={$resultDesc} for order {$orderNum}");
     }
 
     http_response_code(200);
     echo json_encode(['ResultCode' => 0, 'ResultDesc' => 'Accepted']);
     exit();
 
-} catch (PDOException $e) {
+} catch (Exception $e) {
     error_log('M-Pesa Callback DB ERROR: ' . $e->getMessage());
-    error_log('M-Pesa Callback SQL state: ' . $e->getCode());
-
-    // Return 500 so Safaricom retries the callback
     http_response_code(500);
     echo json_encode(['ResultCode' => 1, 'ResultDesc' => 'Database error']);
     exit();
