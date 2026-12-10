@@ -1,17 +1,11 @@
 <?php
-
-// Disable error display but log them
 ini_set('display_errors', 0);
 ini_set('display_startup_errors', 0);
 error_reporting(E_ALL);
 
-// Clear any previous output
-if (ob_get_level()) {
-    ob_clean();
-}
+if (ob_get_level()) ob_clean();
 ob_start();
 
-// Set JSON header first
 header('Content-Type: application/json');
 
 try {
@@ -22,31 +16,24 @@ try {
     exit;
 }
 
-// Make sure Cloudinary helpers are loaded
 $cloudinary_helper_paths = [
     __DIR__ . '/cloudinary_helper.php',
     __DIR__ . '/../includes/cloudinary_helper.php',
     __DIR__ . '/../../includes/cloudinary_helper.php',
 ];
 foreach ($cloudinary_helper_paths as $path) {
-    if (file_exists($path)) {
-        require_once $path;
-        break;
-    }
+    if (file_exists($path)) { require_once $path; break; }
 }
 
-// Get action from request
-$action = $_GET['action'] ?? '';
+$action   = $_GET['action'] ?? '';
 $response = ['success' => false, 'message' => 'Invalid action'];
 
-// Check if user is logged in
 if (!isset($_SESSION['user_id'])) {
     ob_clean();
     echo json_encode(['success' => false, 'message' => 'Unauthorized - Please login']);
     exit;
 }
 
-// Check if user is admin for admin-only actions
 $admin_actions = [
     'get_product', 'add_product', 'update_product', 'delete_product',
     'get_order', 'update_order_status', 'delete_order',
@@ -66,67 +53,49 @@ if (in_array($action, $admin_actions)) {
     }
 }
 
-global $pdo;
-
 try {
     switch ($action) {
-        // ========================================
-        // PRODUCT ACTIONS
-        // ========================================
-        
+
         case 'get_product':
-            $id = intval($_GET['id'] ?? 0);
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid product ID'];
-                break;
-            }
-            
+            $id = trim($_GET['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("SELECT * FROM products WHERE id = ?");
-                $stmt->execute([$id]);
-                $product = $stmt->fetch(PDO::FETCH_ASSOC);
-                
+                $product = $db->selectCollection('products')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
                 if ($product) {
-                    $response = ['success' => true, 'product' => $product];
+                    $arr = (array)$product;
+                    $arr['id'] = (string)$product['_id'];
+                    if (isset($arr['price']) && $arr['price'] instanceof MongoDB\BSON\Decimal128) {
+                        $arr['price'] = (float)$arr['price']->__toString();
+                    }
+                    $response = ['success' => true, 'product' => $arr];
                 } else {
                     $response = ['success' => false, 'message' => 'Product not found'];
                 }
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get product error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
             }
             break;
 
-        // ========================================
-        // PRODUCT IMAGES (GALLERY) ACTIONS
-        // ========================================
-        
         case 'get_product_images':
-            $id = intval($_GET['id'] ?? 0);
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid product ID'];
-                break;
-            }
-            
+            $id = trim($_GET['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("
-                    SELECT id, image_url, image_public_id, display_order, is_primary
-                    FROM product_images
-                    WHERE product_id = ?
-                    ORDER BY is_primary DESC, display_order ASC, id ASC
-                ");
-                $stmt->execute([$id]);
-                $images = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                
-                // Fallback: if no gallery rows, use the product's main image
+                $images = [];
+                $cursor = $db->selectCollection('product_images')->find(
+                    ['product_id' => (string)$id],
+                    ['sort' => ['is_primary' => -1, 'display_order' => 1, '_id' => 1]]
+                );
+                foreach ($cursor as $img) {
+                    $imgArr = (array)$img;
+                    $imgArr['id'] = (string)$img['_id'];
+                    $images[] = $imgArr;
+                }
+
                 if (empty($images)) {
-                    $stmt = $pdo->prepare("
-                        SELECT image, image_url, image_public_id
-                        FROM products WHERE id = ?
-                    ");
-                    $stmt->execute([$id]);
-                    $p = $stmt->fetch(PDO::FETCH_ASSOC);
-                    
+                    $p = $db->selectCollection('products')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
                     if ($p) {
                         $url = null;
                         if (!empty($p['image_url'])) {
@@ -134,94 +103,64 @@ try {
                         } elseif (!empty($p['image'])) {
                             $url = (defined('UPLOAD_URL') ? UPLOAD_URL : '../uploads/products/') . $p['image'];
                         }
-                        
                         if ($url) {
                             $images[] = [
-                                'id' => 0,
-                                'image_url' => $url,
+                                'id'              => '0',
+                                'image_url'       => $url,
                                 'image_public_id' => $p['image_public_id'] ?? null,
-                                'display_order' => 0,
-                                'is_primary' => true,
+                                'display_order'   => 0,
+                                'is_primary'      => true,
                             ];
                         }
                     }
                 }
-                
+
                 $response = ['success' => true, 'images' => $images];
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get product images error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-        
+
         case 'delete_product_image':
-            // Accept JSON body or form data
-            $input = null;
-            if (empty($_POST)) {
-                $input = json_decode(file_get_contents('php://input'), true) ?: [];
-            } else {
-                $input = $_POST;
-            }
-            
-            $image_id = intval($input['image_id'] ?? $_GET['image_id'] ?? 0);
-            if (!$image_id) {
-                $response = ['success' => false, 'message' => 'Invalid image ID'];
-                break;
-            }
-            
+            $input = empty($_POST) ? (json_decode(file_get_contents('php://input'), true) ?: []) : $_POST;
+            $image_id = trim($input['image_id'] ?? $_GET['image_id'] ?? '');
+            if (!$image_id) { $response = ['success' => false, 'message' => 'Invalid image ID']; break; }
+
             try {
-                // Fetch image record
-                $stmt = $pdo->prepare("
-                    SELECT image_public_id, product_id, is_primary
-                    FROM product_images
-                    WHERE id = ?
-                ");
-                $stmt->execute([$image_id]);
-                $img = $stmt->fetch(PDO::FETCH_ASSOC);
-                
-                if (!$img) {
-                    $response = ['success' => false, 'message' => 'Image not found'];
-                    break;
-                }
-                
-                // Delete from Cloudinary
+                $img = $db->selectCollection('product_images')->findOne(['_id' => new MongoDB\BSON\ObjectId($image_id)]);
+                if (!$img) { $response = ['success' => false, 'message' => 'Image not found']; break; }
+
                 if (!empty($img['image_public_id']) && function_exists('deleteFromCloudinary')) {
                     deleteFromCloudinary($img['image_public_id']);
                 }
-                
-                // Delete DB row
-                $stmt = $pdo->prepare("DELETE FROM product_images WHERE id = ?");
-                $stmt->execute([$image_id]);
-                
-                // If it was primary, promote the next image
-                if ($img['is_primary']) {
-                    $stmt = $pdo->prepare("
-                        UPDATE product_images 
-                        SET is_primary = TRUE 
-                        WHERE id = (
-                            SELECT id FROM product_images 
-                            WHERE product_id = ? 
-                            ORDER BY display_order ASC, id ASC 
-                            LIMIT 1
-                        )
-                    ");
-                    $stmt->execute([$img['product_id']]);
+
+                $db->selectCollection('product_images')->deleteOne(['_id' => $img['_id']]);
+
+                if (!empty($img['is_primary']) && !empty($img['product_id'])) {
+                    $next = $db->selectCollection('product_images')->findOne(
+                        ['product_id' => (string)$img['product_id']],
+                        ['sort' => ['display_order' => 1, '_id' => 1]]
+                    );
+                    if ($next) {
+                        $db->selectCollection('product_images')->updateOne(
+                            ['_id' => $next['_id']],
+                            ['$set' => ['is_primary' => true]]
+                        );
+                    }
                 }
-                
+
                 $response = ['success' => true, 'message' => 'Image deleted'];
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Delete product image error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
             }
             break;
-        
-        // ========================================
-        // ADMIN LIVE SEARCH (products.php / manage_products.php)
-        // ========================================
-        
+
         case 'admin_search_products':
             $search        = trim($_GET['q'] ?? '');
-            $filter_cat    = intval($_GET['category'] ?? 0);
+            $filter_cat    = trim($_GET['category'] ?? '');
+            if ($filter_cat === '0') $filter_cat = '';
             $filter_status = trim($_GET['status'] ?? '');
             $filter_stock  = trim($_GET['stock'] ?? '');
             $sort          = $_GET['sort'] ?? 'newest';
@@ -229,74 +168,83 @@ try {
             $per_page      = 12;
             $offset        = ($page - 1) * $per_page;
 
-            $where  = [];
-            $params = [];
-
-            if ($search !== '') {
-                $where[] = "(p.name ILIKE ? OR p.description ILIKE ? OR p.sku ILIKE ? OR p.supplier ILIKE ?)";
-                $s = "%$search%";
-                array_push($params, $s, $s, $s, $s);
+            switch ($sort) {
+                case 'oldest':     $sortSpec = ['created_at' => 1]; break;
+                case 'name':       $sortSpec = ['name' => 1]; break;
+                case 'price_low':  $sortSpec = ['price' => 1]; break;
+                case 'price_high': $sortSpec = ['price' => -1]; break;
+                case 'stock_low':  $sortSpec = ['stock' => 1]; break;
+                case 'newest':
+                default:           $sortSpec = ['created_at' => -1]; break;
             }
-            if ($filter_cat > 0) {
-                $where[] = "p.category_id = ?";
-                $params[] = $filter_cat;
+
+            $and = [];
+            if ($search !== '') {
+                $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
+                $and[] = ['$or' => [
+                    ['name'        => $regex],
+                    ['description' => $regex],
+                    ['sku'         => $regex],
+                    ['supplier'    => $regex],
+                ]];
+            }
+            if ($filter_cat !== '') {
+                $and[] = ['category_id' => (string)$filter_cat];
             }
             if ($filter_status !== '') {
-                $where[] = "p.status = ?";
-                $params[] = $filter_status;
+                $and[] = ['status' => $filter_status];
             }
             if ($filter_stock === 'in') {
-                $where[] = "p.stock > 5";
+                $and[] = ['stock' => ['$gt' => 5]];
             } elseif ($filter_stock === 'low') {
-                $where[] = "p.stock > 0 AND p.stock <= 5";
+                $and[] = ['stock' => ['$gt' => 0, '$lte' => 5]];
             } elseif ($filter_stock === 'out') {
-                $where[] = "(p.stock IS NULL OR p.stock <= 0)";
+                $and[] = ['$or' => [['stock' => null], ['stock' => ['$lte' => 0]]]];
             }
-            $where_sql = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
 
-            $order_sql = 'ORDER BY p.created_at DESC';
-            switch ($sort) {
-                case 'oldest':     $order_sql = 'ORDER BY p.created_at ASC'; break;
-                case 'name':       $order_sql = 'ORDER BY p.name ASC'; break;
-                case 'price_low':  $order_sql = 'ORDER BY p.price ASC'; break;
-                case 'price_high': $order_sql = 'ORDER BY p.price DESC'; break;
-                case 'stock_low':  $order_sql = 'ORDER BY p.stock ASC NULLS LAST'; break;
-            }
+            $filter = empty($and) ? [] : ['$and' => $and];
 
             try {
-                // Total count
-                $stmt = $pdo->prepare("SELECT COUNT(*) FROM products p $where_sql");
-                $stmt->execute($params);
-                $total = intval($stmt->fetchColumn());
+                $coll  = $db->selectCollection('products');
+                $total = $coll->countDocuments($filter);
 
-                $total_pages = max(1, ceil($total / $per_page));
+                $total_pages = max(1, (int)ceil($total / $per_page));
                 if ($page > $total_pages) {
-                    $page = $total_pages;
+                    $page   = $total_pages;
                     $offset = ($page - 1) * $per_page;
                 }
 
-                // Page of results
-                $sql = "
-                    SELECT p.*, c.name as category_name 
-                    FROM products p
-                    LEFT JOIN categories c ON p.category_id = c.id
-                    $where_sql
-                    $order_sql
-                    LIMIT $per_page OFFSET $offset
-                ";
-                $stmt = $pdo->prepare($sql);
-                $stmt->execute($params);
-                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $cursor = $coll->find($filter, ['sort' => $sortSpec, 'skip' => $offset, 'limit' => $per_page]);
+                $rows   = iterator_to_array($cursor);
 
-                // Build HTML rows
+                $catNames = [];
+                $catsColl = $db->selectCollection('categories');
+
                 $html = '';
                 foreach ($rows as $product) {
-                    $img_src  = function_exists('getProductImage')
-                                  ? getProductImage($product['image'] ?? null, $product['image_url'] ?? null)
-                                  : (defined('UPLOAD_URL') ? UPLOAD_URL : '../uploads/products/') . 'no-image.png';
-                    $is_cloud = !empty($product['image_url']) && strpos($product['image_url'], 'cloudinary.com') !== false;
-                    $stock_val = intval($product['stock'] ?? 0);
-                    $status_val = $product['status'] ?? 'active';
+                    $pArr = (array)$product;
+                    $pArr['id'] = (string)$product['_id'];
+                    if (isset($pArr['price']) && $pArr['price'] instanceof MongoDB\BSON\Decimal128) {
+                        $pArr['price'] = (float)$pArr['price']->__toString();
+                    }
+
+                    $cid = (string)($pArr['category_id'] ?? '');
+                    if ($cid !== '' && !isset($catNames[$cid])) {
+                        try {
+                            $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
+                            $catNames[$cid] = $cat['name'] ?? 'Uncategorized';
+                        } catch (Exception $e) {
+                            $catNames[$cid] = 'Uncategorized';
+                        }
+                    }
+                    $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
+
+                    $img_src   = function_exists('getProductImage')
+                                    ? getProductImage($pArr['image'] ?? null, $pArr['image_url'] ?? null)
+                                    : (defined('UPLOAD_URL') ? UPLOAD_URL : '../uploads/products/') . 'no-image.png';
+                    $is_cloud  = !empty($pArr['image_url']) && strpos($pArr['image_url'], 'cloudinary.com') !== false;
+                    $stock_val = intval($pArr['stock'] ?? 0);
+                    $status_val = $pArr['status'] ?? 'active';
 
                     if ($stock_val <= 0) {
                         $stock_badge = '<span class="status-badge status-inactive">0</span>';
@@ -306,24 +254,25 @@ try {
                         $stock_badge = '<span class="status-badge status-active">' . $stock_val . '</span>';
                     }
 
+                    $pid = htmlspecialchars($pArr['id']);
                     $html .= '<tr>'
                         . '<td>'
-                        .   '<img src="' . htmlspecialchars($img_src) . '" alt="' . htmlspecialchars($product['name']) . '" class="product-image-thumb" onerror="this.src=\'../uploads/products/no-image.png\'">'
+                        .   '<img src="' . htmlspecialchars($img_src) . '" alt="' . htmlspecialchars($pArr['name']) . '" class="product-image-thumb" onerror="this.src=\'../uploads/products/no-image.png\'">'
                         .   ($is_cloud ? '<br><span class="cloudinary-badge">Cloud</span>' : '')
                         . '</td>'
-                        . '<td><strong>' . htmlspecialchars($product['name']) . '</strong></td>'
-                        . '<td><code>' . htmlspecialchars($product['sku'] ?? 'N/A') . '</code></td>'
-                        . '<td>Ksh ' . number_format($product['price'], 0) . '</td>'
+                        . '<td><strong>' . htmlspecialchars($pArr['name']) . '</strong></td>'
+                        . '<td><code>' . htmlspecialchars($pArr['sku'] ?? 'N/A') . '</code></td>'
+                        . '<td>Ksh ' . number_format((float)$pArr['price'], 0) . '</td>'
                         . '<td>' . $stock_badge . '</td>'
-                        . '<td>' . htmlspecialchars($product['supplier'] ?? 'N/A') . '</td>'
-                        . '<td>' . htmlspecialchars($product['category_name'] ?? 'Uncategorized') . '</td>'
+                        . '<td>' . htmlspecialchars($pArr['supplier'] ?? 'N/A') . '</td>'
+                        . '<td>' . htmlspecialchars($pArr['category_name']) . '</td>'
                         . '<td><span class="status-badge status-' . htmlspecialchars($status_val) . '">' . htmlspecialchars($status_val) . '</span></td>'
                         . '<td><div class="action-buttons">'
-                        .   '<button class="btn-view" onclick="viewProduct(' . $product['id'] . ')" title="View details"><i class="fas fa-eye"></i></button>'
-                        .   '<button class="btn-edit" onclick="editProduct(' . $product['id'] . ')" title="Edit"><i class="fas fa-edit"></i></button>'
+                        .   '<button class="btn-view" onclick="viewProduct(\'' . $pid . '\')" title="View details"><i class="fas fa-eye"></i></button>'
+                        .   '<button class="btn-edit" onclick="editProduct(\'' . $pid . '\')" title="Edit"><i class="fas fa-edit"></i></button>'
                         .   '<form method="POST" onsubmit="return confirm(\'Are you sure you want to delete this product?\')" style="display:inline;">'
                         .     '<input type="hidden" name="action" value="delete">'
-                        .     '<input type="hidden" name="id" value="' . $product['id'] . '">'
+                        .     '<input type="hidden" name="id" value="' . $pid . '">'
                         .     '<button type="submit" class="btn-delete" title="Delete"><i class="fas fa-trash"></i></button>'
                         .   '</form>'
                         . '</div></td>'
@@ -338,482 +287,425 @@ try {
                     'total_pages' => $total_pages,
                     'page'        => $page,
                 ];
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Admin search error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
             }
             break;
-            
+
         case 'get_admin':
-            $id = intval($_GET['id'] ?? 0);
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid admin ID'];
-                break;
-            }
-            
+            $id = trim($_GET['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid admin ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("SELECT id, name, email, phone, role, status, created_at FROM users WHERE id = ?");
-                $stmt->execute([$id]);
-                $admin = $stmt->fetch(PDO::FETCH_ASSOC);
-                
+                $admin = $db->selectCollection('users')->findOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['projection' => ['name' => 1, 'email' => 1, 'phone' => 1, 'role' => 1, 'status' => 1, 'created_at' => 1]]
+                );
+
                 if ($admin) {
-                    $response = ['success' => true, 'admin' => $admin];
+                    $arr = (array)$admin;
+                    $arr['id'] = (string)$admin['_id'];
+                    $response = ['success' => true, 'admin' => $arr];
                 } else {
                     $response = ['success' => false, 'message' => 'Admin not found'];
                 }
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get admin error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'add_product':
-            $input = json_decode(file_get_contents('php://input'), true);
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+
             try {
-                $stmt = $pdo->prepare("
-                    INSERT INTO products (name, description, price, image, category_id, stock) 
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ");
-                
-                $success = $stmt->execute([
-                    sanitize($input['name'] ?? ''),
-                    sanitize($input['description'] ?? ''),
-                    floatval($input['price'] ?? 0),
-                    sanitize($input['image'] ?? ''),
-                    intval($input['category_id'] ?? 0),
-                    intval($input['stock'] ?? 0)
+                $result = $db->selectCollection('products')->insertOne([
+                    'name'        => sanitize($input['name'] ?? ''),
+                    'description' => sanitize($input['description'] ?? ''),
+                    'price'       => floatval($input['price'] ?? 0),
+                    'image'       => sanitize($input['image'] ?? ''),
+                    'category_id' => (string)($input['category_id'] ?? ''),
+                    'stock'       => intval($input['stock'] ?? 0),
+                    'status'      => 'active',
+                    'created_at'  => new MongoDB\BSON\UTCDateTime(),
                 ]);
-                
-                if ($success) {
+
+                if ($result->getInsertedCount() > 0) {
                     $response = [
                         'success' => true,
                         'message' => 'Product added successfully',
-                        'id' => $pdo->lastInsertId()
+                        'id'      => (string)$result->getInsertedId(),
                     ];
                 } else {
                     $response = ['success' => false, 'message' => 'Failed to add product'];
                 }
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Add product error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error: ' . $e->getMessage()];
             }
             break;
-            
+
         case 'update_product':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
-            
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid product ID'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id    = trim($input['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("
-                    UPDATE products 
-                    SET name = ?, description = ?, price = ?, image = ?, category_id = ?, stock = ? 
-                    WHERE id = ?
-                ");
-                
-                $success = $stmt->execute([
-                    sanitize($input['name'] ?? ''),
-                    sanitize($input['description'] ?? ''),
-                    floatval($input['price'] ?? 0),
-                    sanitize($input['image'] ?? ''),
-                    intval($input['category_id'] ?? 0),
-                    intval($input['stock'] ?? 0),
-                    $id
-                ]);
-                
-                if ($success) {
-                    $response = ['success' => true, 'message' => 'Product updated successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to update product'];
-                }
-            } catch (PDOException $e) {
+                $res = $db->selectCollection('products')->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => [
+                        'name'        => sanitize($input['name'] ?? ''),
+                        'description' => sanitize($input['description'] ?? ''),
+                        'price'       => floatval($input['price'] ?? 0),
+                        'image'       => sanitize($input['image'] ?? ''),
+                        'category_id' => (string)($input['category_id'] ?? ''),
+                        'stock'       => intval($input['stock'] ?? 0),
+                        'updated_at'  => new MongoDB\BSON\UTCDateTime(),
+                    ]]
+                );
+                $response = ($res->getMatchedCount() > 0)
+                    ? ['success' => true, 'message' => 'Product updated successfully']
+                    : ['success' => false, 'message' => 'Failed to update product'];
+            } catch (Exception $e) {
                 error_log('Update product error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'delete_product':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
-            
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid product ID'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id    = trim($input['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("SELECT id FROM products WHERE id = ?");
-                $stmt->execute([$id]);
-                if (!$stmt->fetch()) {
-                    $response = ['success' => false, 'message' => 'Product not found'];
-                    break;
-                }
-                
-                $stmt = $pdo->prepare("DELETE FROM products WHERE id = ?");
-                $success = $stmt->execute([$id]);
-                
-                if ($success) {
-                    $response = ['success' => true, 'message' => 'Product deleted successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to delete product'];
-                }
-            } catch (PDOException $e) {
+                $res = $db->selectCollection('products')->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $response = ($res->getDeletedCount() > 0)
+                    ? ['success' => true, 'message' => 'Product deleted successfully']
+                    : ['success' => false, 'message' => 'Product not found'];
+            } catch (Exception $e) {
                 error_log('Delete product error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
-        // ========================================
-        // ORDER ACTIONS
-        // ========================================
-        
+
         case 'get_order':
-            $id = intval($_GET['id'] ?? 0);
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid order ID'];
-                break;
-            }
-            
+            $id = trim($_GET['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid order ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("
-                    SELECT o.*, u.name as customer_name 
-                    FROM orders o 
-                    LEFT JOIN users u ON o.user_id = u.id 
-                    WHERE o.id = ?
-                ");
-                $stmt->execute([$id]);
-                $order = $stmt->fetch(PDO::FETCH_ASSOC);
-                
+                $order = $db->selectCollection('orders')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
                 if ($order) {
-                    $stmt = $pdo->prepare("
-                        SELECT oi.*, p.name as product_name 
-                        FROM order_items oi 
-                        JOIN products p ON oi.product_id = p.id 
-                        WHERE oi.order_id = ?
-                    ");
-                    $stmt->execute([$id]);
-                    $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                    
-                    $response = ['success' => true, 'order' => $order, 'items' => $items];
+                    $orderArr = (array)$order;
+                    $orderArr['id'] = (string)$order['_id'];
+
+                    $customer = null;
+                    if (!empty($order['user_id'])) {
+                        try {
+                            $customer = $db->selectCollection('users')->findOne(
+                                ['_id' => new MongoDB\BSON\ObjectId($order['user_id'])],
+                                ['projection' => ['name' => 1]]
+                            );
+                        } catch (Exception $e) {}
+                    }
+                    $orderArr['customer_name'] = $customer['name'] ?? '';
+
+                    $items = [];
+                    $cursor = $db->selectCollection('order_items')->find(['order_id' => (string)$order['_id']]);
+                    foreach ($cursor as $it) {
+                        $itArr = (array)$it;
+                        $itArr['id'] = (string)$it['_id'];
+                        $items[] = $itArr;
+                    }
+
+                    $response = ['success' => true, 'order' => $orderArr, 'items' => $items];
                 } else {
                     $response = ['success' => false, 'message' => 'Order not found'];
                 }
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get order error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'update_order_status':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
+            $input  = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id     = trim($input['id'] ?? '');
             $status = sanitize($input['status'] ?? '');
-            
-            if (!$id || !$status) {
-                $response = ['success' => false, 'message' => 'Invalid data'];
-                break;
-            }
-            
+            if (!$id || !$status) { $response = ['success' => false, 'message' => 'Invalid data']; break; }
+
             try {
-                $stmt = $pdo->prepare("UPDATE orders SET status = ? WHERE id = ?");
-                $success = $stmt->execute([$status, $id]);
-                
-                if ($success) {
-                    $response = ['success' => true, 'message' => 'Order status updated successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to update order status'];
-                }
-            } catch (PDOException $e) {
+                $res = $db->selectCollection('orders')->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => ['status' => $status, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+                );
+                $response = ($res->getMatchedCount() > 0)
+                    ? ['success' => true, 'message' => 'Order status updated successfully']
+                    : ['success' => false, 'message' => 'Failed to update order status'];
+            } catch (Exception $e) {
                 error_log('Update order status error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'delete_order':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
-            
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid order ID'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id    = trim($input['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid order ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("DELETE FROM order_items WHERE order_id = ?");
-                $stmt->execute([$id]);
-                
-                $stmt = $pdo->prepare("DELETE FROM orders WHERE id = ?");
-                $success = $stmt->execute([$id]);
-                
-                if ($success) {
-                    $response = ['success' => true, 'message' => 'Order deleted successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to delete order'];
-                }
-            } catch (PDOException $e) {
+                $db->selectCollection('order_items')->deleteMany(['order_id' => (string)$id]);
+                $res = $db->selectCollection('orders')->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+
+                $response = ($res->getDeletedCount() > 0)
+                    ? ['success' => true, 'message' => 'Order deleted successfully']
+                    : ['success' => false, 'message' => 'Failed to delete order'];
+            } catch (Exception $e) {
                 error_log('Delete order error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
-        // ========================================
-        // CUSTOMER ACTIONS
-        // ========================================
-        
+
         case 'get_customer':
-            $id = intval($_GET['id'] ?? 0);
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid customer ID'];
-                break;
-            }
-            
+            $id = trim($_GET['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid customer ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("SELECT * FROM users WHERE id = ? AND role = 'user'");
-                $stmt->execute([$id]);
-                $customer = $stmt->fetch(PDO::FETCH_ASSOC);
-                
+                $customer = $db->selectCollection('users')->findOne([
+                    '_id'  => new MongoDB\BSON\ObjectId($id),
+                    'role' => 'user',
+                ]);
+
                 if ($customer) {
-                    $response = ['success' => true, 'customer' => $customer];
+                    $arr = (array)$customer;
+                    $arr['id'] = (string)$customer['_id'];
+                    unset($arr['password']);
+                    $response = ['success' => true, 'customer' => $arr];
                 } else {
                     $response = ['success' => false, 'message' => 'Customer not found'];
                 }
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get customer error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'delete_customer':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
-            
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid customer ID'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id    = trim($input['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid customer ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("DELETE FROM users WHERE id = ? AND role = 'user'");
-                $success = $stmt->execute([$id]);
-                
-                if ($success && $stmt->rowCount() > 0) {
-                    $response = ['success' => true, 'message' => 'Customer deleted successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Customer not found or cannot be deleted'];
-                }
-            } catch (PDOException $e) {
+                $res = $db->selectCollection('users')->deleteOne([
+                    '_id'  => new MongoDB\BSON\ObjectId($id),
+                    'role' => 'user',
+                ]);
+                $response = ($res->getDeletedCount() > 0)
+                    ? ['success' => true, 'message' => 'Customer deleted successfully']
+                    : ['success' => false, 'message' => 'Customer not found or cannot be deleted'];
+            } catch (Exception $e) {
                 error_log('Delete customer error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
-        // ========================================
-        // CATEGORY ACTIONS
-        // ========================================
-        
+
         case 'get_category':
-            $id = intval($_GET['id'] ?? 0);
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid category ID'];
-                break;
-            }
-            
+            $id = trim($_GET['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid category ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("SELECT * FROM categories WHERE id = ?");
-                $stmt->execute([$id]);
-                $category = $stmt->fetch(PDO::FETCH_ASSOC);
-                
+                $category = $db->selectCollection('categories')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
                 if ($category) {
-                    $response = ['success' => true, 'category' => $category];
+                    $arr = (array)$category;
+                    $arr['id'] = (string)$category['_id'];
+                    $response = ['success' => true, 'category' => $arr];
                 } else {
                     $response = ['success' => false, 'message' => 'Category not found'];
                 }
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get category error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'add_category':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $name = sanitize($input['name'] ?? '');
-            
-            if (!$name) {
-                $response = ['success' => false, 'message' => 'Category name is required'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $name  = sanitize($input['name'] ?? '');
+            if (!$name) { $response = ['success' => false, 'message' => 'Category name is required']; break; }
+
             try {
-                $slug = generateSlug($name);
-                $stmt = $pdo->prepare("INSERT INTO categories (name, slug) VALUES (?, ?)");
-                $success = $stmt->execute([$name, $slug]);
-                
-                if ($success) {
-                    $response = [
-                        'success' => true,
-                        'message' => 'Category added successfully',
-                        'id' => $pdo->lastInsertId()
-                    ];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to add category'];
-                }
-            } catch (PDOException $e) {
+                $slug   = generateSlug($name);
+                $result = $db->selectCollection('categories')->insertOne([
+                    'name'       => $name,
+                    'slug'       => $slug,
+                    'created_at' => new MongoDB\BSON\UTCDateTime(),
+                ]);
+
+                $response = ($result->getInsertedCount() > 0)
+                    ? ['success' => true, 'message' => 'Category added successfully', 'id' => (string)$result->getInsertedId()]
+                    : ['success' => false, 'message' => 'Failed to add category'];
+            } catch (Exception $e) {
                 error_log('Add category error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'update_category':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
-            $name = sanitize($input['name'] ?? '');
-            
-            if (!$id || !$name) {
-                $response = ['success' => false, 'message' => 'Invalid data'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id    = trim($input['id'] ?? '');
+            $name  = sanitize($input['name'] ?? '');
+            if (!$id || !$name) { $response = ['success' => false, 'message' => 'Invalid data']; break; }
+
             try {
                 $slug = generateSlug($name);
-                $stmt = $pdo->prepare("UPDATE categories SET name = ?, slug = ? WHERE id = ?");
-                $success = $stmt->execute([$name, $slug, $id]);
-                
-                if ($success) {
-                    $response = ['success' => true, 'message' => 'Category updated successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to update category'];
-                }
-            } catch (PDOException $e) {
+                $res  = $db->selectCollection('categories')->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => ['name' => $name, 'slug' => $slug, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+                );
+                $response = ($res->getMatchedCount() > 0)
+                    ? ['success' => true, 'message' => 'Category updated successfully']
+                    : ['success' => false, 'message' => 'Failed to update category'];
+            } catch (Exception $e) {
                 error_log('Update category error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'delete_category':
-            $input = json_decode(file_get_contents('php://input'), true);
-            $id = intval($input['id'] ?? 0);
-            
-            if (!$id) {
-                $response = ['success' => false, 'message' => 'Invalid category ID'];
-                break;
-            }
-            
+            $input = json_decode(file_get_contents('php://input'), true) ?: [];
+            $id    = trim($input['id'] ?? '');
+            if (!$id) { $response = ['success' => false, 'message' => 'Invalid category ID']; break; }
+
             try {
-                $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM products WHERE category_id = ?");
-                $stmt->execute([$id]);
-                $count = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
-                
+                $count = $db->selectCollection('products')->countDocuments(['category_id' => (string)$id]);
                 if ($count > 0) {
-                    $response = [
-                        'success' => false,
-                        'message' => 'Cannot delete category with products. Move products first.'
-                    ];
+                    $response = ['success' => false, 'message' => 'Cannot delete category with products. Move products first.'];
                     break;
                 }
-                
-                $stmt = $pdo->prepare("DELETE FROM categories WHERE id = ?");
-                $success = $stmt->execute([$id]);
-                
-                if ($success) {
-                    $response = ['success' => true, 'message' => 'Category deleted successfully'];
-                } else {
-                    $response = ['success' => false, 'message' => 'Failed to delete category'];
-                }
-            } catch (PDOException $e) {
+
+                $res = $db->selectCollection('categories')->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $response = ($res->getDeletedCount() > 0)
+                    ? ['success' => true, 'message' => 'Category deleted successfully']
+                    : ['success' => false, 'message' => 'Failed to delete category'];
+            } catch (Exception $e) {
                 error_log('Delete category error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
-        // ========================================
-        // DASHBOARD STATS
-        // ========================================
-        
+
         case 'get_stats':
             try {
                 $stats = [];
-                
-                $stmt = $pdo->query("SELECT COUNT(*) as count FROM products");
-                $stats['products'] = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
-                
-                $stmt = $pdo->query("SELECT COUNT(*) as count FROM orders");
-                $stats['orders'] = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
-                
-                $stmt = $pdo->query("SELECT COALESCE(SUM(total), 0) as total FROM orders WHERE status != 'cancelled'");
-                $stats['revenue'] = $stmt->fetch(PDO::FETCH_ASSOC)['total'] ?? 0;
-                
-                $stmt = $pdo->query("SELECT COUNT(*) as count FROM users WHERE role = 'user'");
-                $stats['customers'] = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
-                
-                $stmt = $pdo->query("SELECT COUNT(*) as count FROM orders WHERE status = 'pending'");
-                $stats['pending_orders'] = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
-                
+
+                $stats['products']       = $db->selectCollection('products')->countDocuments();
+                $stats['orders']         = $db->selectCollection('orders')->countDocuments();
+                $stats['customers']      = $db->selectCollection('users')->countDocuments(['role' => 'user']);
+                $stats['pending_orders'] = $db->selectCollection('orders')->countDocuments(['status' => 'pending']);
+
+                $revenue = 0.0;
+                $cursor = $db->selectCollection('orders')->aggregate([
+                    ['$match' => ['status' => ['$ne' => 'cancelled']]],
+                    ['$group' => ['_id' => null, 'sum' => ['$sum' => '$total']]],
+                ]);
+                foreach ($cursor as $r) {
+                    $v = $r['sum'] ?? 0;
+                    if ($v instanceof MongoDB\BSON\Decimal128) $v = (float)$v->__toString();
+                    $revenue = (float)$v;
+                }
+                $stats['revenue'] = $revenue;
+
                 $response = ['success' => true, 'stats' => $stats];
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Get stats error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
-        // ========================================
-        // SEARCH ACTIONS
-        // ========================================
-        
+
         case 'search_products':
             $query = sanitize($_GET['q'] ?? '');
-            
+
             if (strlen($query) < 2) {
                 $response = ['success' => true, 'products' => []];
                 break;
             }
-            
+
             try {
-                $search = "%{$query}%";
-                $stmt = $pdo->prepare("
-                    SELECT * FROM products 
-                    WHERE name LIKE ? OR description LIKE ? 
-                    LIMIT 10
-                ");
-                $stmt->execute([$search, $search]);
-                $products = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $regex = new MongoDB\BSON\Regex(preg_quote($query, '/'), 'i');
+                $cursor = $db->selectCollection('products')->find(
+                    ['$or' => [['name' => $regex], ['description' => $regex]]],
+                    ['limit' => 10]
+                );
+
+                $products = [];
+                foreach ($cursor as $p) {
+                    $arr = (array)$p;
+                    $arr['id'] = (string)$p['_id'];
+                    if (isset($arr['price']) && $arr['price'] instanceof MongoDB\BSON\Decimal128) {
+                        $arr['price'] = (float)$arr['price']->__toString();
+                    }
+                    $products[] = $arr;
+                }
+
                 $response = ['success' => true, 'products' => $products];
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Search products error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         case 'search_orders':
             $query = sanitize($_GET['q'] ?? '');
-            
+
             if (strlen($query) < 2) {
                 $response = ['success' => true, 'orders' => []];
                 break;
             }
-            
+
             try {
-                $search = "%{$query}%";
-                $stmt = $pdo->prepare("
-                    SELECT o.*, u.name as customer_name 
-                    FROM orders o 
-                    LEFT JOIN users u ON o.user_id = u.id 
-                    WHERE o.id::text LIKE ? OR u.name LIKE ? OR o.status LIKE ?
-                    LIMIT 10
-                ");
-                $stmt->execute([$search, $search, $search]);
-                $orders = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                $regex = new MongoDB\BSON\Regex(preg_quote($query, '/'), 'i');
+
+                $matchingUserIds = [];
+                $ucursor = $db->selectCollection('users')->find(
+                    ['name' => $regex],
+                    ['projection' => ['_id' => 1], 'limit' => 20]
+                );
+                foreach ($ucursor as $u) { $matchingUserIds[] = (string)$u['_id']; }
+
+                $or = [
+                    ['order_number' => $regex],
+                    ['status'       => $regex],
+                ];
+                if (!empty($matchingUserIds)) {
+                    $or[] = ['user_id' => ['$in' => $matchingUserIds]];
+                }
+
+                $cursor = $db->selectCollection('orders')->find(['$or' => $or], ['limit' => 10]);
+
+                $orders = [];
+                foreach ($cursor as $o) {
+                    $oArr = (array)$o;
+                    $oArr['id'] = (string)$o['_id'];
+
+                    $customer = null;
+                    if (!empty($o['user_id'])) {
+                        try {
+                            $customer = $db->selectCollection('users')->findOne(
+                                ['_id' => new MongoDB\BSON\ObjectId($o['user_id'])],
+                                ['projection' => ['name' => 1]]
+                            );
+                        } catch (Exception $e) {}
+                    }
+                    $oArr['customer_name'] = $customer['name'] ?? '';
+                    $orders[] = $oArr;
+                }
+
                 $response = ['success' => true, 'orders' => $orders];
-            } catch (PDOException $e) {
+            } catch (Exception $e) {
                 error_log('Search orders error: ' . $e->getMessage());
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-            
+
         default:
             $response = ['success' => false, 'message' => 'Action not found'];
     }
@@ -822,7 +714,6 @@ try {
     $response = ['success' => false, 'message' => 'Server error: ' . $e->getMessage()];
 }
 
-// Clean output buffer and return JSON
 ob_clean();
 echo json_encode($response);
 exit;
