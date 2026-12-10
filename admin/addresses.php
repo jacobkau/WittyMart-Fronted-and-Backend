@@ -1,10 +1,8 @@
 <?php
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -14,8 +12,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         switch ($action) {
             case 'add':
             case 'edit':
-                $id             = intval($_POST['id'] ?? 0);
-                $user_id        = intval($_POST['user_id'] ?? 0);
+                $id             = trim($_POST['id'] ?? '');
+                $user_id        = trim($_POST['user_id'] ?? '');
                 $label          = sanitize($_POST['label'] ?? 'Home');
                 $recipient_name = sanitize($_POST['recipient_name'] ?? '');
                 $phone          = sanitize($_POST['phone'] ?? '');
@@ -31,92 +29,170 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     break;
                 }
 
+                $addressesColl = $db->selectCollection('user_addresses');
+
                 if ($is_default) {
-                    $pdo->prepare("UPDATE user_addresses SET is_default = FALSE WHERE user_id = ?")->execute([$user_id]);
+                    $addressesColl->updateMany(
+                        ['user_id' => $user_id],
+                        ['$set' => ['is_default' => false]]
+                    );
                 }
 
-                if ($id > 0) {
-                    $stmt = $pdo->prepare("
-                        UPDATE user_addresses 
-                        SET label=?, recipient_name=?, phone=?, county=?, city=?, address_line=?, 
-                            delivery_instructions=?, is_default=?, updated_at=NOW()
-                        WHERE id=?
-                    ");
-                    $stmt->execute([$label, $recipient_name, $phone, $county, $city,
-                                    $address_line, $instructions, $is_default ? 1 : 0, $id]);
+                if ($id !== '' && $id !== '0') {
+                    $res = $addressesColl->updateOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($id)],
+                        ['$set' => [
+                            'user_id'               => $user_id,
+                            'label'                 => $label,
+                            'recipient_name'        => $recipient_name,
+                            'phone'                 => $phone,
+                            'county'                => $county,
+                            'city'                  => $city,
+                            'address_line'          => $address_line,
+                            'delivery_instructions' => $instructions,
+                            'is_default'            => $is_default,
+                            'updated_at'            => new MongoDB\BSON\UTCDateTime(),
+                        ]]
+                    );
                 } else {
-                    $stmt = $pdo->prepare("
-                        INSERT INTO user_addresses
-                        (user_id, label, recipient_name, phone, county, city, address_line, delivery_instructions, is_default)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ");
-                    $stmt->execute([$user_id, $label, $recipient_name, $phone, $county, $city,
-                                    $address_line, $instructions, $is_default ? 1 : 0]);
+                    $addressesColl->insertOne([
+                        'user_id'               => $user_id,
+                        'label'                 => $label,
+                        'recipient_name'        => $recipient_name,
+                        'phone'                 => $phone,
+                        'county'                => $county,
+                        'city'                  => $city,
+                        'address_line'          => $address_line,
+                        'delivery_instructions' => $instructions,
+                        'is_default'            => $is_default,
+                        'created_at'            => new MongoDB\BSON\UTCDateTime(),
+                    ]);
                 }
+
                 $message = 'Address saved successfully!';
                 $messageType = 'success';
                 break;
 
             case 'delete':
-                $id = intval($_POST['id'] ?? 0);
-                $stmt = $pdo->prepare("DELETE FROM user_addresses WHERE id = ?");
-                $stmt->execute([$id]);
-                $message = 'Address deleted.';
-                $messageType = 'success';
+                $id = trim($_POST['id'] ?? '');
+                if ($id !== '') {
+                    try {
+                        $db->selectCollection('user_addresses')->deleteOne([
+                            '_id' => new MongoDB\BSON\ObjectId($id),
+                        ]);
+                        $message = 'Address deleted.';
+                        $messageType = 'success';
+                    } catch (Exception $e) {
+                        $message = 'Invalid address ID.';
+                        $messageType = 'error';
+                    }
+                }
                 break;
 
             case 'set_default':
-                $id      = intval($_POST['id'] ?? 0);
-                $user_id = intval($_POST['user_id'] ?? 0);
-                $pdo->prepare("UPDATE user_addresses SET is_default = FALSE WHERE user_id = ?")->execute([$user_id]);
-                $pdo->prepare("UPDATE user_addresses SET is_default = TRUE WHERE id = ?")->execute([$id]);
-                $message = 'Default address updated.';
-                $messageType = 'success';
+                $id      = trim($_POST['id'] ?? '');
+                $user_id = trim($_POST['user_id'] ?? '');
+                if ($id !== '' && $user_id !== '') {
+                    $addressesColl = $db->selectCollection('user_addresses');
+                    $addressesColl->updateMany(
+                        ['user_id' => $user_id],
+                        ['$set' => ['is_default' => false]]
+                    );
+                    $addressesColl->updateOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($id)],
+                        ['$set' => ['is_default' => true]]
+                    );
+                    $message = 'Default address updated.';
+                    $messageType = 'success';
+                }
                 break;
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Admin address error: ' . $e->getMessage());
         $message = 'Database error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// Filters
-$search = trim($_GET['q'] ?? '');
+$search        = trim($_GET['q'] ?? '');
 $filter_county = trim($_GET['county'] ?? '');
-
-$where = [];
-$params = [];
-if ($search !== '') {
-    $where[] = "(a.recipient_name ILIKE ? OR a.phone ILIKE ? OR a.address_line ILIKE ? OR u.name ILIKE ? OR u.email ILIKE ?)";
-    $s = "%$search%";
-    array_push($params, $s, $s, $s, $s, $s);
-}
-if ($filter_county !== '') {
-    $where[] = "a.county = ?";
-    $params[] = $filter_county;
-}
-$where_sql = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
 
 $addresses = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT a.*, u.name AS user_name, u.email AS user_email
-        FROM user_addresses a
-        INNER JOIN users u ON a.user_id = u.id
-        $where_sql
-        ORDER BY a.is_default DESC, a.created_at DESC
-    ");
-    $stmt->execute($params);
-    $addresses = $stmt->fetchAll();
-} catch (PDOException $e) { error_log('Load addresses: ' . $e->getMessage()); }
+    $addressesColl = $db->selectCollection('user_addresses');
+    $usersColl     = $db->selectCollection('users');
 
-// Users for the add-address modal
+    $and = [];
+    if ($filter_county !== '') {
+        $and[] = ['county' => $filter_county];
+    }
+    $filter = empty($and) ? [] : ['$and' => $and];
+
+    $searchRegex = null;
+    if ($search !== '') {
+        $searchRegex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
+    }
+
+    $userCache = [];
+    $cursor = $addressesColl->find($filter, [
+        'sort' => ['is_default' => -1, 'created_at' => -1],
+    ]);
+
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+
+        $uid = (string)($doc['user_id'] ?? '');
+        if ($uid !== '' && !array_key_exists($uid, $userCache)) {
+            try {
+                $u = $usersColl->findOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($uid)],
+                    ['projection' => ['name' => 1, 'email' => 1]]
+                );
+                $userCache[$uid] = $u
+                    ? ['name' => $u['name'] ?? '', 'email' => $u['email'] ?? '']
+                    : ['name' => 'Unknown', 'email' => ''];
+            } catch (Exception $e) {
+                $userCache[$uid] = ['name' => 'Unknown', 'email' => ''];
+            }
+        }
+        $arr['user_name']  = $userCache[$uid]['name']  ?? '';
+        $arr['user_email'] = $userCache[$uid]['email'] ?? '';
+
+        if ($searchRegex !== null) {
+            $haystack = implode(' ', [
+                $arr['recipient_name'] ?? '',
+                $arr['phone'] ?? '',
+                $arr['address_line'] ?? '',
+                $arr['user_name'],
+                $arr['user_email'],
+            ]);
+            if (!preg_match($searchRegex->getPattern(), $haystack)) {
+                continue;
+            }
+        }
+
+        $addresses[] = $arr;
+    }
+} catch (Exception $e) {
+    error_log('Load addresses: ' . $e->getMessage());
+}
+
 $allUsers = [];
 try {
-    $stmt = $pdo->query("SELECT id, name, email FROM users WHERE role = 'user' ORDER BY name");
-    $allUsers = $stmt->fetchAll();
-} catch (PDOException $e) {}
+    $cursor = $db->selectCollection('users')->find(
+        ['role' => 'user'],
+        ['sort' => ['name' => 1], 'projection' => ['name' => 1, 'email' => 1]]
+    );
+    foreach ($cursor as $u) {
+        $allUsers[] = [
+            'id'    => (string)$u['_id'],
+            'name'  => $u['name'] ?? '',
+            'email' => $u['email'] ?? '',
+        ];
+    }
+} catch (Exception $e) {
+}
 
 $kenya_counties = [
     'Baringo','Bomet','Bungoma','Busia','Elgeyo-Marakwet','Embu','Garissa',
@@ -128,10 +204,7 @@ $kenya_counties = [
     'Uasin Gishu','Vihiga','Wajir','West Pokot'
 ];
 
-function jsEscape($str) {
-    if ($str === null) return '';
-    return str_replace(["\\", "'", '"', "\r", "\n", "\t"], ["\\\\", "\\'", '\\"', "\\r", "\\n", "\\t"], $str);
-}
+$page_title = 'Manage Addresses';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -175,7 +248,7 @@ function jsEscape($str) {
                     <h1 style="margin:0; font-size:22px;"><i class="fas fa-map-marked-alt"></i> Manage Addresses</h1>
                     <p style="margin:4px 0 0; color:#888; font-size:13px;">View, edit and delete customer delivery addresses.</p>
                 </div>
-                <button class="btn-primary" onclick="openAddressModal(0)">
+                <button class="btn-primary" onclick="openAddressModal(null)">
                     <i class="fas fa-plus"></i> Add Address
                 </button>
             </header>
@@ -229,21 +302,23 @@ function jsEscape($str) {
                                     <td><?php echo htmlspecialchars($a['address_line']); ?></td>
                                     <td>
                                         <?php echo htmlspecialchars($a['county']); ?>
-                                        <?php if ($a['is_default']): ?>
+                                        <?php if (!empty($a['is_default'])): ?>
                                             <span class="addr-default-badge">Default</span>
                                         <?php endif; ?>
                                     </td>
                                     <td><?php echo htmlspecialchars($a['label']); ?></td>
                                     <td>
                                         <div class="action-buttons">
-                                            <button class="btn-edit" onclick='openAddressModal(<?php echo $a['id']; ?>, <?php echo json_encode($a, JSON_HEX_APOS|JSON_HEX_QUOT); ?>)' title="Edit">
+                                            <button class="btn-edit"
+                                                    onclick='openAddressModal(<?php echo json_encode($a, JSON_HEX_APOS|JSON_HEX_QUOT); ?>)'
+                                                    title="Edit">
                                                 <i class="fas fa-edit"></i>
                                             </button>
-                                            <?php if (!$a['is_default']): ?>
+                                            <?php if (empty($a['is_default'])): ?>
                                                 <form method="POST" style="display:inline;">
                                                     <input type="hidden" name="action" value="set_default">
-                                                    <input type="hidden" name="id" value="<?php echo $a['id']; ?>">
-                                                    <input type="hidden" name="user_id" value="<?php echo $a['user_id']; ?>">
+                                                    <input type="hidden" name="id" value="<?php echo htmlspecialchars($a['id']); ?>">
+                                                    <input type="hidden" name="user_id" value="<?php echo htmlspecialchars($a['user_id']); ?>">
                                                     <button type="submit" class="btn-default" title="Set as default">
                                                         <i class="fas fa-star"></i>
                                                     </button>
@@ -251,7 +326,7 @@ function jsEscape($str) {
                                             <?php endif; ?>
                                             <form method="POST" style="display:inline;" onsubmit="return confirm('Delete this address?')">
                                                 <input type="hidden" name="action" value="delete">
-                                                <input type="hidden" name="id" value="<?php echo $a['id']; ?>">
+                                                <input type="hidden" name="id" value="<?php echo htmlspecialchars($a['id']); ?>">
                                                 <button type="submit" class="btn-delete" title="Delete">
                                                     <i class="fas fa-trash"></i>
                                                 </button>
@@ -269,7 +344,6 @@ function jsEscape($str) {
         </main>
     </div>
 
-    <!-- Address Modal -->
     <div id="addressModal" class="modal">
         <div class="modal-content" style="max-width: 620px;">
             <div class="modal-header">
@@ -285,7 +359,7 @@ function jsEscape($str) {
                     <select name="user_id" id="addrUser" required>
                         <option value="">— Select User —</option>
                         <?php foreach ($allUsers as $u): ?>
-                            <option value="<?php echo $u['id']; ?>"><?php echo htmlspecialchars($u['name'] . ' (' . $u['email'] . ')'); ?></option>
+                            <option value="<?php echo htmlspecialchars($u['id']); ?>"><?php echo htmlspecialchars($u['name'] . ' (' . $u['email'] . ')'); ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -361,16 +435,17 @@ function jsEscape($str) {
             document.body.style.overflow = 'auto';
         }
 
-        function openAddressModal(id, data) {
+        function openAddressModal(data) {
             const form = document.getElementById('addrForm');
             form.reset();
-            document.getElementById('formAction').value = id > 0 ? 'edit' : 'add';
-            document.getElementById('addrId').value = id;
-            document.getElementById('addrModalTitle').innerHTML = id > 0
+            const isEdit = data && data.id && data.id !== '0';
+            document.getElementById('formAction').value = isEdit ? 'edit' : 'add';
+            document.getElementById('addrId').value = isEdit ? data.id : '0';
+            document.getElementById('addrModalTitle').innerHTML = isEdit
                 ? '<i class="fas fa-edit"></i> Edit Address'
                 : '<i class="fas fa-map-marker-alt"></i> Add Address';
 
-            if (id > 0 && data) {
+            if (isEdit) {
                 document.getElementById('addrUser').value         = data.user_id;
                 document.getElementById('addrLabel').value        = data.label;
                 document.getElementById('addrRecipient').value    = data.recipient_name;
@@ -379,7 +454,7 @@ function jsEscape($str) {
                 document.getElementById('addrCity').value         = data.city || '';
                 document.getElementById('addrLine').value         = data.address_line;
                 document.getElementById('addrInstructions').value = data.delivery_instructions || '';
-                document.getElementById('addrDefault').checked    = data.is_default == 1 || data.is_default === true;
+                document.getElementById('addrDefault').checked    = data.is_default === true || data.is_default == 1;
             }
 
             openModal('addressModal');
