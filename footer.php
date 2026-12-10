@@ -1,4 +1,3 @@
-<!-- Footer -->
     <footer class="footer">
         <div class="footer-row">
             <div class="footer-card">
@@ -45,18 +44,6 @@
                 </ul>
             </div>
 
-            <!--
-            <div class="footer-card">
-                <h2>Follow Us</h2>
-                <ul>
-                    <li><a href="#"><i class="fab fa-facebook"></i> Facebook</a></li>
-                    <li><a href="#"><i class="fab fa-twitter"></i> Twitter</a></li>
-                    <li><a href="#"><i class="fab fa-instagram"></i> Instagram</a></li>
-                    <li><a href="#"><i class="fab fa-youtube"></i> YouTube</a></li>
-                </ul>
-            </div>
-            -->
-
             <div class="footer-card">
                 <h2>Legal</h2>
                 <ul>
@@ -75,15 +62,9 @@
     </footer>
 
     <script>
-    // ============================================
-    // FOOTER SCRIPTS
-    // ============================================
     (function () {
         'use strict';
 
-        // ============================================
-        // NEWSLETTER SUBSCRIPTION
-        // ============================================
         window.subscribeNewsletter = function (event) {
             event.preventDefault();
 
@@ -166,7 +147,6 @@
             }
         }
 
-        // ---------- DARK MODE TOGGLE ----------
         if (typeof window.toggleTheme !== 'function') {
             window.toggleTheme = function () {
                 document.body.classList.toggle('dark-mode');
@@ -180,7 +160,6 @@
             };
         }
 
-        // Load saved theme 
         const savedThemeFooter = localStorage.getItem('theme');
         if (savedThemeFooter === 'dark') {
             document.body.classList.add('dark-mode');
@@ -191,7 +170,6 @@
             }
         }
 
-        // ---------- MOBILE MENU TOGGLE  ----------
         if (typeof window.toggleMenu !== 'function') {
             window.toggleMenu = function () {
                 const navLinks = document.getElementById('nav-links') || document.getElementById('navLinks');
@@ -199,7 +177,6 @@
             };
         }
 
-        // ---------- SIDEBAR TOGGLE ----------
         if (typeof window.toggleSidebar !== 'function') {
             window.toggleSidebar = function () {
                 const sidebar = document.getElementById('sidebar');
