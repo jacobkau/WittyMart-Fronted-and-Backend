@@ -1,422 +1,321 @@
 <?php
-
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
-require_once 'includes/cloudinary_helper.php'; 
+require_once __DIR__ . '/../includes/config.php';
+require_once __DIR__ . '/../includes/cloudinary_helper.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-/**
- * Upload multiple files to Cloudinary.
- */
 function uploadMultipleProductImages($files) {
     $uploaded = [];
     if (empty($files['name'][0])) return $uploaded;
-    
     $count = count($files['name']);
     for ($i = 0; $i < $count; $i++) {
         if ($files['error'][$i] !== UPLOAD_ERR_OK) continue;
         if ($files['size'][$i] > 5 * 1024 * 1024) continue;
-        
-        $tmp = $files['tmp_name'][$i];
+        $tmp  = $files['tmp_name'][$i];
         $type = mime_content_type($tmp);
         if (!in_array($type, ['image/jpeg','image/png','image/gif','image/webp'])) continue;
-        
         $result = uploadToCloudinary($tmp, 'products');
         if (!empty($result['success'])) {
-            $uploaded[] = [
-                'url'       => $result['url'],
-                'public_id' => $result['public_id'],
-            ];
+            $uploaded[] = ['url' => $result['url'], 'public_id' => $result['public_id']];
         }
     }
     return $uploaded;
 }
 
-// Handle actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
-    
-    try {
-        switch ($action) {
-            // ============================================
-            // ADD PRODUCT
-            // ============================================
-            case 'add':
-                $name = sanitize($_POST['name'] ?? '');
-                $description = sanitize($_POST['description'] ?? '');
-                $price = floatval($_POST['price'] ?? 0);
-                $category_id = intval($_POST['category_id'] ?? 0);
-                $status = sanitize($_POST['status'] ?? 'active');
-                $stock = intval($_POST['stock'] ?? 0);
-                $supplier_id = intval($_POST['supplier_id'] ?? 0);   // NEW
-                $sku = sanitize(trim($_POST['sku'] ?? ''));
 
-                // Look up supplier name for the legacy `supplier` text column
+    try {
+        $productsColl  = $db->selectCollection('products');
+        $imagesColl    = $db->selectCollection('product_images');
+        $catsColl      = $db->selectCollection('categories');
+        $suppliersColl = $db->selectCollection('suppliers');
+
+        switch ($action) {
+
+            case 'add':
+                $name        = sanitize($_POST['name'] ?? '');
+                $description = sanitize($_POST['description'] ?? '');
+                $price       = floatval($_POST['price'] ?? 0);
+                $category_id = trim($_POST['category_id'] ?? '');
+                $status      = sanitize($_POST['status'] ?? 'active');
+                $stock       = intval($_POST['stock'] ?? 0);
+                $supplier_id = trim($_POST['supplier_id'] ?? '');
+                $sku         = sanitize(trim($_POST['sku'] ?? ''));
+
                 $supplier_name = '';
-                if ($supplier_id > 0) {
-                    $stmt = $pdo->prepare("SELECT name FROM suppliers WHERE id = ?");
-                    $stmt->execute([$supplier_id]);
-                    $supplier_name = $stmt->fetchColumn() ?: '';
+                if ($supplier_id !== '') {
+                    try {
+                        $s = $suppliersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($supplier_id)], ['projection' => ['name' => 1]]);
+                        $supplier_name = $s['name'] ?? '';
+                    } catch (Exception $e) {}
                 }
-                
+
                 if ($sku === '') {
-                    $stmt = $pdo->prepare("SELECT name FROM categories WHERE id = ?");
-                    $stmt->execute([$category_id]);
-                    $category = $stmt->fetch();
                     $prefix = 'PRD';
-                    if ($category) {
-                        $prefix = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $category['name']), 0, 3));
-                        $prefix = str_pad($prefix, 3, 'X');
+                    if ($category_id !== '') {
+                        try {
+                            $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($category_id)]);
+                            if ($cat) {
+                                $prefix = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $cat['name']), 0, 3));
+                                $prefix = str_pad($prefix, 3, 'X');
+                            }
+                        } catch (Exception $e) {}
                     }
                     do {
                         $sku = $prefix . '-' . random_int(100000, 999999);
-                        $check = $pdo->prepare("SELECT COUNT(*) FROM products WHERE sku = ?");
-                        $check->execute([$sku]);
-                    } while ($check->fetchColumn() > 0);
+                    } while ($productsColl->countDocuments(['sku' => $sku]) > 0);
                 }
-                
-                $image_url = null;
-                $image_public_id = null;
-                $image_name = null;
-                $upload_message = '';
-                
+
+                $image_url = null; $image_public_id = null; $image_name = null; $upload_message = '';
+
                 if (isset($_FILES['image']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
                     $upload_result = uploadToCloudinary($_FILES['image']['tmp_name'], 'products');
-                    
-                    if ($upload_result['success']) {
-                        $image_url = $upload_result['url'];
+                    if (!empty($upload_result['success'])) {
+                        $image_url       = $upload_result['url'];
                         $image_public_id = $upload_result['public_id'];
-                        $upload_message = 'Main image uploaded. ';
-                        
+                        $upload_message  = 'Main image uploaded. ';
                         $upload_dir = UPLOAD_DIR;
                         if (!file_exists($upload_dir)) mkdir($upload_dir, 0777, true);
                         $image_name = time() . '_' . basename($_FILES['image']['name']);
                         move_uploaded_file($_FILES['image']['tmp_name'], $upload_dir . $image_name);
                     }
                 }
-                
+
                 $gallery_uploads = [];
                 if (isset($_FILES['product_images']) && !empty($_FILES['product_images']['name'][0])) {
                     $gallery_uploads = uploadMultipleProductImages($_FILES['product_images']);
-                    if (!empty($gallery_uploads)) {
-                        $upload_message .= count($gallery_uploads) . ' gallery image(s) uploaded.';
-                    }
+                    if (!empty($gallery_uploads)) $upload_message .= count($gallery_uploads) . ' gallery image(s) uploaded.';
                 }
-                
+
                 if ($name && $price > 0) {
-                    $stmt = $pdo->prepare("
-                        INSERT INTO products 
-                        (name, description, price, category_id, image, image_url, image_public_id, status, stock, supplier, supplier_id, sku) 
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ");
-                    if ($stmt->execute([
-                        $name, $description, $price, $category_id,
-                        $image_name, $image_url, $image_public_id, $status,
-                        $stock, $supplier_name, $supplier_id ?: null, $sku
-                    ])) {
-                        $new_product_id = $pdo->lastInsertId();
-                        
-                        if ($image_url) {
-                            try {
-                                $stmtImg = $pdo->prepare("
-                                    INSERT INTO product_images 
-                                    (product_id, image_url, image_public_id, display_order, is_primary)
-                                    VALUES (?, ?, ?, 0, TRUE)
-                                ");
-                                $stmtImg->execute([$new_product_id, $image_url, $image_public_id]);
-                            } catch (PDOException $e) {
-                                error_log('Insert primary image row error: ' . $e->getMessage());
-                            }
-                        }
-                        
-                        $order = 1;
-                        foreach ($gallery_uploads as $img) {
-                            try {
-                                $stmtImg = $pdo->prepare("
-                                    INSERT INTO product_images 
-                                    (product_id, image_url, image_public_id, display_order, is_primary)
-                                    VALUES (?, ?, ?, ?, FALSE)
-                                ");
-                                $stmtImg->execute([$new_product_id, $img['url'], $img['public_id'], $order++]);
-                            } catch (PDOException $e) {
-                                error_log('Insert gallery image error: ' . $e->getMessage());
-                            }
-                        }
-                        
-                        if (function_exists('logActivity')) {
-                            logActivity('add_product', 'Added product: ' . $name . ' (SKU: ' . $sku . ')',
-                                $_SESSION['user_id'], $_SESSION['user_name']);
-                        }
-                        $message = 'Product added successfully! ' . $upload_message;
-                        $messageType = 'success';
-                    } else {
-                        $message = 'Failed to add product.';
-                        $messageType = 'error';
+                    $result = $productsColl->insertOne([
+                        'name'            => $name,
+                        'description'     => $description,
+                        'price'           => $price,
+                        'category_id'     => $category_id,
+                        'image'           => $image_name,
+                        'image_url'       => $image_url,
+                        'image_public_id' => $image_public_id,
+                        'status'          => $status,
+                        'stock'           => $stock,
+                        'supplier'        => $supplier_name,
+                        'supplier_id'     => $supplier_id ?: null,
+                        'sku'             => $sku,
+                        'created_at'      => new MongoDB\BSON\UTCDateTime(),
+                    ]);
+
+                    $new_product_id = (string)$result->getInsertedId();
+
+                    if ($image_url) {
+                        try {
+                            $imagesColl->insertOne([
+                                'product_id'      => $new_product_id,
+                                'image_url'       => $image_url,
+                                'image_public_id' => $image_public_id,
+                                'display_order'   => 0,
+                                'is_primary'      => true,
+                            ]);
+                        } catch (Exception $e) { error_log('Insert primary image row error: ' . $e->getMessage()); }
                     }
+
+                    $order = 1;
+                    foreach ($gallery_uploads as $img) {
+                        try {
+                            $imagesColl->insertOne([
+                                'product_id'      => $new_product_id,
+                                'image_url'       => $img['url'],
+                                'image_public_id' => $img['public_id'],
+                                'display_order'   => $order++,
+                                'is_primary'      => false,
+                            ]);
+                        } catch (Exception $e) { error_log('Insert gallery image error: ' . $e->getMessage()); }
+                    }
+
+                    logActivity('add_product', 'Added product: ' . $name . ' (SKU: ' . $sku . ')', $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Product added successfully! ' . $upload_message;
+                    $messageType = 'success';
                 } else {
-                    $message = 'Product name and price are required.';
+                    $message     = 'Product name and price are required.';
                     $messageType = 'error';
                 }
                 break;
-                
-            // ============================================
-            // EDIT PRODUCT
-            // ============================================
-            case 'edit':
-                $id = intval($_POST['id'] ?? 0);
-                $name = sanitize($_POST['name'] ?? '');
-                $description = sanitize($_POST['description'] ?? '');
-                $price = floatval($_POST['price'] ?? 0);
-                $category_id = intval($_POST['category_id'] ?? 0);
-                $status = sanitize($_POST['status'] ?? 'active');
-                $stock = intval($_POST['stock'] ?? 0);
-                $supplier_id = intval($_POST['supplier_id'] ?? 0);   // NEW
-                $sku = sanitize(trim($_POST['sku'] ?? ''));
 
-                // Look up supplier name for the legacy `supplier` text column
+            case 'edit':
+                $id          = trim($_POST['id'] ?? '');
+                $name        = sanitize($_POST['name'] ?? '');
+                $description = sanitize($_POST['description'] ?? '');
+                $price       = floatval($_POST['price'] ?? 0);
+                $category_id = trim($_POST['category_id'] ?? '');
+                $status      = sanitize($_POST['status'] ?? 'active');
+                $stock       = intval($_POST['stock'] ?? 0);
+                $supplier_id = trim($_POST['supplier_id'] ?? '');
+                $sku         = sanitize(trim($_POST['sku'] ?? ''));
+
                 $supplier_name = '';
-                if ($supplier_id > 0) {
-                    $stmt = $pdo->prepare("SELECT name FROM suppliers WHERE id = ?");
-                    $stmt->execute([$supplier_id]);
-                    $supplier_name = $stmt->fetchColumn() ?: '';
+                if ($supplier_id !== '') {
+                    try {
+                        $s = $suppliersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($supplier_id)], ['projection' => ['name' => 1]]);
+                        $supplier_name = $s['name'] ?? '';
+                    } catch (Exception $e) {}
                 }
-                
+
                 if ($sku === '') {
-                    $stmt = $pdo->prepare("SELECT name FROM categories WHERE id = ?");
-                    $stmt->execute([$category_id]);
-                    $category = $stmt->fetch();
                     $prefix = 'PRD';
-                    if ($category) {
-                        $prefix = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $category['name']), 0, 3));
-                        $prefix = str_pad($prefix, 3, 'X');
+                    if ($category_id !== '') {
+                        try {
+                            $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($category_id)]);
+                            if ($cat) {
+                                $prefix = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $cat['name']), 0, 3));
+                                $prefix = str_pad($prefix, 3, 'X');
+                            }
+                        } catch (Exception $e) {}
                     }
                     do {
                         $sku = $prefix . '-' . random_int(100000, 999999);
-                        $check = $pdo->prepare("SELECT COUNT(*) FROM products WHERE sku = ? AND id != ?");
-                        $check->execute([$sku, $id]);
-                    } while ($check->fetchColumn() > 0);
+                    } while ($productsColl->countDocuments(['sku' => $sku, '_id' => ['$ne' => new MongoDB\BSON\ObjectId($id)]]) > 0);
                 }
-                
-                $stmt = $pdo->prepare("SELECT image_public_id, image, image_url FROM products WHERE id = ?");
-                $stmt->execute([$id]);
-                $existing_product = $stmt->fetch();
-                
-                $image_url = null;
-                $image_public_id = null;
-                $image_name = null;
-                $upload_message = '';
-                
+
+                $existing = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $image_url = null; $image_public_id = null; $image_name = null; $upload_message = '';
+
                 if (isset($_FILES['image']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
-                    if (!empty($existing_product['image_public_id'])) {
-                        deleteFromCloudinary($existing_product['image_public_id']);
-                    }
-                    
+                    if (!empty($existing['image_public_id'])) deleteFromCloudinary($existing['image_public_id']);
                     $upload_result = uploadToCloudinary($_FILES['image']['tmp_name'], 'products');
-                    
-                    if ($upload_result['success']) {
-                        $image_url = $upload_result['url'];
+                    if (!empty($upload_result['success'])) {
+                        $image_url       = $upload_result['url'];
                         $image_public_id = $upload_result['public_id'];
-                        $upload_message = 'New main image uploaded. ';
-                        
+                        $upload_message  = 'New main image uploaded. ';
                         $upload_dir = UPLOAD_DIR;
                         if (!file_exists($upload_dir)) mkdir($upload_dir, 0777, true);
                         $image_name = time() . '_' . basename($_FILES['image']['name']);
                         move_uploaded_file($_FILES['image']['tmp_name'], $upload_dir . $image_name);
                     }
                 }
-                
+
                 if ($name && $price > 0 && $id) {
-                    $sql = "UPDATE products SET name = ?, description = ?, price = ?, category_id = ?, status = ?, stock = ?, supplier = ?, supplier_id = ?, sku = ?";
-                    $params = [$name, $description, $price, $category_id, $status, $stock, $supplier_name, $supplier_id ?: null, $sku];
-                    
+                    $set = [
+                        'name'        => $name,
+                        'description' => $description,
+                        'price'       => $price,
+                        'category_id' => $category_id,
+                        'status'      => $status,
+                        'stock'       => $stock,
+                        'supplier'    => $supplier_name,
+                        'supplier_id' => $supplier_id ?: null,
+                        'sku'         => $sku,
+                        'updated_at'  => new MongoDB\BSON\UTCDateTime(),
+                    ];
                     if ($image_url !== null) {
-                        $sql .= ", image = ?, image_url = ?, image_public_id = ?";
-                        $params[] = $image_name;
-                        $params[] = $image_url;
-                        $params[] = $image_public_id;
+                        $set['image']           = $image_name;
+                        $set['image_url']       = $image_url;
+                        $set['image_public_id'] = $image_public_id;
                     }
-                    
-                    $sql .= " WHERE id = ?";
-                    $params[] = $id;
-                    
-                    $stmt = $pdo->prepare($sql);
-                    $result = $stmt->execute($params);
-                    
-                    if ($result) {
-                        if ($image_url !== null) {
-                            try {
-                                $stmtUpd = $pdo->prepare("
-                                    UPDATE product_images 
-                                    SET image_url = ?, image_public_id = ?
-                                    WHERE product_id = ? AND is_primary = TRUE
-                                ");
-                                $stmtUpd->execute([$image_url, $image_public_id, $id]);
-                                
-                                if ($stmtUpd->rowCount() === 0) {
-                                    $stmtIns = $pdo->prepare("
-                                        INSERT INTO product_images 
-                                        (product_id, image_url, image_public_id, display_order, is_primary)
-                                        VALUES (?, ?, ?, 0, TRUE)
-                                    ");
-                                    $stmtIns->execute([$id, $image_url, $image_public_id]);
-                                }
-                            } catch (PDOException $e) {
-                                error_log('Sync primary image error: ' . $e->getMessage());
+
+                    $productsColl->updateOne(['_id' => new MongoDB\BSON\ObjectId($id)], ['$set' => $set]);
+
+                    if ($image_url !== null) {
+                        $upd = $imagesColl->updateOne(
+                            ['product_id' => (string)$id, 'is_primary' => true],
+                            ['$set' => ['image_url' => $image_url, 'image_public_id' => $image_public_id]]
+                        );
+                        if ($upd->getMatchedCount() === 0) {
+                            $imagesColl->insertOne([
+                                'product_id'      => (string)$id,
+                                'image_url'       => $image_url,
+                                'image_public_id' => $image_public_id,
+                                'display_order'   => 0,
+                                'is_primary'      => true,
+                            ]);
+                        }
+                    }
+
+                    if (isset($_FILES['product_images']) && !empty($_FILES['product_images']['name'][0])) {
+                        $new_gallery = uploadMultipleProductImages($_FILES['product_images']);
+                        if (!empty($new_gallery)) {
+                            $maxDoc = $imagesColl->findOne(['product_id' => (string)$id], ['sort' => ['display_order' => -1]]);
+                            $next_order = ($maxDoc['display_order'] ?? 0) + 1;
+                            foreach ($new_gallery as $img) {
+                                try {
+                                    $imagesColl->insertOne([
+                                        'product_id'      => (string)$id,
+                                        'image_url'       => $img['url'],
+                                        'image_public_id' => $img['public_id'],
+                                        'display_order'   => $next_order++,
+                                        'is_primary'      => false,
+                                    ]);
+                                } catch (Exception $e) { error_log('Insert edit gallery image error: ' . $e->getMessage()); }
                             }
+                            $upload_message .= count($new_gallery) . ' gallery image(s) added.';
                         }
-                        
-                        if (isset($_FILES['product_images']) && !empty($_FILES['product_images']['name'][0])) {
-                            $new_gallery = uploadMultipleProductImages($_FILES['product_images']);
-                            
-                            if (!empty($new_gallery)) {
-                                $stmtMax = $pdo->prepare("SELECT COALESCE(MAX(display_order), 0) FROM product_images WHERE product_id = ?");
-                                $stmtMax->execute([$id]);
-                                $next_order = intval($stmtMax->fetchColumn()) + 1;
-                                
-                                foreach ($new_gallery as $img) {
-                                    try {
-                                        $stmtIns = $pdo->prepare("
-                                            INSERT INTO product_images 
-                                            (product_id, image_url, image_public_id, display_order, is_primary)
-                                            VALUES (?, ?, ?, ?, FALSE)
-                                        ");
-                                        $stmtIns->execute([$id, $img['url'], $img['public_id'], $next_order++]);
-                                    } catch (PDOException $e) {
-                                        error_log('Insert edit gallery image error: ' . $e->getMessage());
-                                    }
-                                }
-                                $upload_message .= count($new_gallery) . ' gallery image(s) added.';
-                            }
-                        }
-                        
-                        if (function_exists('logActivity')) {
-                            logActivity('update_product', 'Updated product: ' . $name . ' (ID: ' . $id . ')',
-                                $_SESSION['user_id'], $_SESSION['user_name']);
-                        }
-                        $message = 'Product updated successfully! ' . $upload_message;
-                        $messageType = 'success';
-                    } else {
-                        $message = 'Failed to update product.';
-                        $messageType = 'error';
                     }
-                } else {
-                    $message = 'Product name and price are required.';
-                    $messageType = 'error';
-                }
-                break;
-                
-            // ============================================
-            // DELETE PRODUCT
-            // ============================================
-            case 'delete':
-                $id = intval($_POST['id']);
-                
-                $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM cart WHERE product_id = ?");
-                $stmt->execute([$id]);
-                $cart_count = $stmt->fetch()['count'];
-                
-                if ($cart_count > 0) {
-                    $message = 'Cannot delete product as it is in a cart.';
-                    $messageType = 'error';
-                } else {
-                    try {
-                        $stmt = $pdo->prepare("SELECT image_public_id FROM product_images WHERE product_id = ?");
-                        $stmt->execute([$id]);
-                        foreach ($stmt->fetchAll() as $row) {
-                            if (!empty($row['image_public_id'])) {
-                                deleteFromCloudinary($row['image_public_id']);
-                            }
-                        }
-                    } catch (PDOException $e) {
-                        error_log('Delete gallery images error: ' . $e->getMessage());
-                    }
-                    
-                    $stmt = $pdo->prepare("SELECT image_public_id FROM products WHERE id = ?");
-                    $stmt->execute([$id]);
-                    $product = $stmt->fetch();
-                    if (!empty($product['image_public_id'])) {
-                        deleteFromCloudinary($product['image_public_id']);
-                    }
-                    
-                    $stmt = $pdo->prepare("DELETE FROM products WHERE id = ?");
-                    if ($stmt->execute([$id])) {
-                        if (function_exists('logActivity')) {
-                            logActivity('delete_product', 'Deleted product ID: ' . $id,
-                                $_SESSION['user_id'], $_SESSION['user_name']);
-                        }
-                        $message = 'Product deleted successfully!';
-                        $messageType = 'success';
-                    } else {
-                        $message = 'Failed to delete product.';
-                        $messageType = 'error';
-                    }
-                }
-                break;
-                
-            // ============================================
-            // DELETE A SINGLE GALLERY IMAGE
-            // ============================================
-            case 'delete_image':
-                $img_id = intval($_POST['image_id'] ?? 0);
-                
-                if (!$img_id) {
-                    $message = 'Invalid image ID';
-                    $messageType = 'error';
-                    break;
-                }
-                
-                try {
-                    $stmt = $pdo->prepare("SELECT image_public_id, product_id, is_primary FROM product_images WHERE id = ?");
-                    $stmt->execute([$img_id]);
-                    $img = $stmt->fetch();
-                    
-                    if (!$img) {
-                        $message = 'Image not found';
-                        $messageType = 'error';
-                        break;
-                    }
-                    
-                    if (!empty($img['image_public_id'])) {
-                        deleteFromCloudinary($img['image_public_id']);
-                    }
-                    
-                    $stmt = $pdo->prepare("DELETE FROM product_images WHERE id = ?");
-                    $stmt->execute([$img_id]);
-                    
-                    if ($img['is_primary']) {
-                        $stmt = $pdo->prepare("
-                            UPDATE product_images 
-                            SET is_primary = TRUE 
-                            WHERE id = (
-                                SELECT id FROM product_images 
-                                WHERE product_id = ? 
-                                ORDER BY display_order ASC, id ASC 
-                                LIMIT 1
-                            )
-                        ");
-                        $stmt->execute([$img['product_id']]);
-                    }
-                    
-                    $message = 'Image deleted successfully!';
+
+                    logActivity('update_product', 'Updated product: ' . $name . ' (ID: ' . $id . ')', $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Product updated successfully! ' . $upload_message;
                     $messageType = 'success';
-                } catch (PDOException $e) {
-                    error_log('Delete image error: ' . $e->getMessage());
-                    $message = 'Database error: ' . $e->getMessage();
+                } else {
+                    $message     = 'Product name and price are required.';
                     $messageType = 'error';
                 }
                 break;
 
-            // ============================================
-            // ADD SUPPLIER (inline, from product form)
-            // ============================================
+            case 'delete':
+                $id = trim($_POST['id'] ?? '');
+                $cart_count = $db->selectCollection('cart')->countDocuments(['product_id' => (string)$id]);
+
+                if ($cart_count > 0) {
+                    $message     = 'Cannot delete product as it is in a cart.';
+                    $messageType = 'error';
+                    break;
+                }
+
+                try {
+                    $cursor = $imagesColl->find(['product_id' => (string)$id]);
+                    foreach ($cursor as $row) {
+                        if (!empty($row['image_public_id'])) deleteFromCloudinary($row['image_public_id']);
+                    }
+                } catch (Exception $e) { error_log('Delete gallery images error: ' . $e->getMessage()); }
+
+                $product = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                if (!empty($product['image_public_id'])) deleteFromCloudinary($product['image_public_id']);
+
+                $res = $productsColl->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                if ($res->getDeletedCount() > 0) {
+                    $imagesColl->deleteMany(['product_id' => (string)$id]);
+                    logActivity('delete_product', 'Deleted product ID: ' . $id, $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Product deleted successfully!';
+                    $messageType = 'success';
+                } else {
+                    $message     = 'Failed to delete product.';
+                    $messageType = 'error';
+                }
+                break;
+
+            case 'delete_image':
+                $img_id = trim($_POST['image_id'] ?? '');
+                if (!$img_id) { $message = 'Invalid image ID'; $messageType = 'error'; break; }
+                try {
+                    $img = $imagesColl->findOne(['_id' => new MongoDB\BSON\ObjectId($img_id)]);
+                    if (!$img) { $message = 'Image not found'; $messageType = 'error'; break; }
+                    if (!empty($img['image_public_id'])) deleteFromCloudinary($img['image_public_id']);
+                    $imagesColl->deleteOne(['_id' => $img['_id']]);
+
+                    if (!empty($img['is_primary']) && !empty($img['product_id'])) {
+                        $next = $imagesColl->findOne(
+                            ['product_id' => (string)$img['product_id']],
+                            ['sort' => ['display_order' => 1, '_id' => 1]]
+                        );
+                        if ($next) $imagesColl->updateOne(['_id' => $next['_id']], ['$set' => ['is_primary' => true]]);
+                    }
+                    $message = 'Image deleted successfully!'; $messageType = 'success';
+                } catch (Exception $e) {
+                    error_log('Delete image error: ' . $e->getMessage());
+                    $message = 'Database error: ' . $e->getMessage(); $messageType = 'error';
+                }
+                break;
+
             case 'add_supplier_inline':
                 header('Content-Type: application/json');
                 try {
@@ -430,172 +329,145 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         exit;
                     }
 
-                    $slug = trim(strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $s_name)), '-');
-                    $stmt = $pdo->prepare("
-                        INSERT INTO suppliers (name, slug, contact_person, email, phone, status)
-                        VALUES (?, ?, ?, ?, ?, 'active')
-                        RETURNING id
-                    ");
-                    $stmt->execute([$s_name, $slug, $s_contact, $s_email, $s_phone]);
-                    $new_id = $stmt->fetchColumn();
-
-                    if (function_exists('logActivity')) {
-                        logActivity('add_supplier', 'Added supplier: ' . $s_name,
-                            $_SESSION['user_id'], $_SESSION['user_name']);
-                    }
-
-                    echo json_encode([
-                        'success' => true,
-                        'id'      => (int)$new_id,
-                        'name'    => $s_name,
+                    $slug = generateSlug($s_name);
+                    $result = $suppliersColl->insertOne([
+                        'name'           => $s_name,
+                        'slug'           => $slug,
+                        'contact_person' => $s_contact,
+                        'email'          => $s_email,
+                        'phone'          => $s_phone,
+                        'status'         => 'active',
+                        'created_at'     => new MongoDB\BSON\UTCDateTime(),
                     ]);
+                    $new_id = (string)$result->getInsertedId();
+                    logActivity('add_supplier', 'Added supplier: ' . $s_name, $_SESSION['user_id'], $_SESSION['user_name']);
+                    echo json_encode(['success' => true, 'id' => $new_id, 'name' => $s_name]);
                     exit;
-                } catch (PDOException $e) {
+                } catch (Exception $e) {
                     error_log('Inline supplier add error: ' . $e->getMessage());
                     echo json_encode(['success' => false, 'message' => 'Database error: ' . $e->getMessage()]);
                     exit;
                 }
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Product action error: ' . $e->getMessage());
         $message = 'Database error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// ============================================
-// FILTERS + SEARCH + PAGINATION (server-side)
-// ============================================
 $search        = trim($_GET['q'] ?? '');
-$filter_cat    = intval($_GET['category'] ?? 0);
+$filter_cat    = trim($_GET['category'] ?? '');
+if ($filter_cat === '0') $filter_cat = '';
 $filter_status = trim($_GET['status'] ?? '');
 $filter_stock  = trim($_GET['stock'] ?? '');
 $sort          = $_GET['sort'] ?? 'newest';
 
-$page      = max(1, intval($_GET['page'] ?? 1));
-$per_page  = 12;
-$offset    = ($page - 1) * $per_page;
+$page     = max(1, intval($_GET['page'] ?? 1));
+$per_page = 12;
+$offset   = ($page - 1) * $per_page;
 
-$where = [];
-$params = [];
-
-if ($search !== '') {
-    $where[] = "(p.name ILIKE ? OR p.description ILIKE ? OR p.sku ILIKE ? OR p.supplier ILIKE ?)";
-    $s = "%$search%";
-    array_push($params, $s, $s, $s, $s);
-}
-
-if ($filter_cat > 0) {
-    $where[] = "p.category_id = ?";
-    $params[] = $filter_cat;
-}
-
-if ($filter_status !== '') {
-    $where[] = "p.status = ?";
-    $params[] = $filter_status;
-}
-
-if ($filter_stock === 'in') {
-    $where[] = "p.stock > 5";
-} elseif ($filter_stock === 'low') {
-    $where[] = "p.stock > 0 AND p.stock <= 5";
-} elseif ($filter_stock === 'out') {
-    $where[] = "(p.stock IS NULL OR p.stock <= 0)";
-}
-
-$where_sql = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
-
-$order_sql = 'ORDER BY p.created_at DESC';
 switch ($sort) {
-    case 'oldest':     $order_sql = 'ORDER BY p.created_at ASC'; break;
-    case 'name':       $order_sql = 'ORDER BY p.name ASC'; break;
-    case 'price_low':  $order_sql = 'ORDER BY p.price ASC'; break;
-    case 'price_high': $order_sql = 'ORDER BY p.price DESC'; break;
-    case 'stock_low':  $order_sql = 'ORDER BY p.stock ASC NULLS LAST'; break;
+    case 'oldest':     $sortSpec = ['created_at' => 1];  break;
+    case 'name':       $sortSpec = ['name' => 1];        break;
+    case 'price_low':  $sortSpec = ['price' => 1];       break;
+    case 'price_high': $sortSpec = ['price' => -1];      break;
+    case 'stock_low':  $sortSpec = ['stock' => 1];       break;
     case 'newest':
-    default:           $order_sql = 'ORDER BY p.created_at DESC'; break;
+    default:           $sortSpec = ['created_at' => -1]; break;
 }
 
-$total_products = 0;
-try {
-    $count_sql = "SELECT COUNT(*) FROM products p $where_sql";
-    $stmt = $pdo->prepare($count_sql);
-    $stmt->execute($params);
-    $total_products = intval($stmt->fetchColumn());
-} catch (PDOException $e) {
-    error_log('Count products error: ' . $e->getMessage());
+$and = [];
+if ($search !== '') {
+    $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
+    $and[] = ['$or' => [
+        ['name'        => $regex],
+        ['description' => $regex],
+        ['sku'         => $regex],
+        ['supplier'    => $regex],
+    ]];
 }
+if ($filter_cat !== '')    $and[] = ['category_id' => (string)$filter_cat];
+if ($filter_status !== '') $and[] = ['status' => $filter_status];
+if ($filter_stock === 'in')      $and[] = ['stock' => ['$gt' => 5]];
+elseif ($filter_stock === 'low') $and[] = ['stock' => ['$gt' => 0, '$lte' => 5]];
+elseif ($filter_stock === 'out') $and[] = ['$or' => [['stock' => null], ['stock' => ['$lte' => 0]]]];
 
-$total_pages = max(1, ceil($total_products / $per_page));
-if ($page > $total_pages) $page = $total_pages;
-$offset = ($page - 1) * $per_page;
+$filter = empty($and) ? [] : ['$and' => $and];
+
+$productsColl   = $db->selectCollection('products');
+$total_products = $productsColl->countDocuments($filter);
+$total_pages    = max(1, (int)ceil($total_products / $per_page));
+if ($page > $total_pages) { $page = $total_pages; $offset = ($page - 1) * $per_page; }
 
 $products = [];
 try {
-    $sql = "
-        SELECT p.*, c.name as category_name, s.name as supplier_display_name
-        FROM products p
-        LEFT JOIN categories c ON p.category_id = c.id
-        LEFT JOIN suppliers s ON p.supplier_id = s.id
-        $where_sql
-        $order_sql
-        LIMIT $per_page OFFSET $offset
-    ";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $products = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $catsColl      = $db->selectCollection('categories');
+    $suppliersColl = $db->selectCollection('suppliers');
+    $catCache = []; $supCache = [];
+
+    $cursor = $productsColl->find($filter, ['sort' => $sortSpec, 'skip' => $offset, 'limit' => $per_page]);
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $arr['price'] = ($arr['price'] instanceof MongoDB\BSON\Decimal128)
+            ? (float)$arr['price']->__toString()
+            : (float)($arr['price'] ?? 0);
+
+        $cid = (string)($arr['category_id'] ?? '');
+        if ($cid !== '' && !isset($catCache[$cid])) {
+            try {
+                $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
+                $catCache[$cid] = $cat['name'] ?? 'Uncategorized';
+            } catch (Exception $e) { $catCache[$cid] = 'Uncategorized'; }
+        }
+        $arr['category_name'] = $catCache[$cid] ?? 'Uncategorized';
+
+        $sid = (string)($arr['supplier_id'] ?? '');
+        if ($sid !== '' && !isset($supCache[$sid])) {
+            try {
+                $sup = $suppliersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($sid)]);
+                $supCache[$sid] = $sup['name'] ?? null;
+            } catch (Exception $e) { $supCache[$sid] = null; }
+        }
+        $arr['supplier_display_name'] = $supCache[$sid] ?? null;
+
+        $products[] = $arr;
+    }
+} catch (Exception $e) {
     error_log('Get products error: ' . $e->getMessage());
     $products = [];
 }
 
-// Stats
 $stats = ['total' => 0, 'active' => 0, 'low_stock' => 0, 'out_of_stock' => 0];
 try {
-    $stats['total'] = intval($pdo->query("SELECT COUNT(*) FROM products")->fetchColumn());
-    $stats['active'] = intval($pdo->query("SELECT COUNT(*) FROM products WHERE status = 'active' OR status IS NULL")->fetchColumn());
-    $stats['low_stock'] = intval($pdo->query("SELECT COUNT(*) FROM products WHERE stock > 0 AND stock <= 5")->fetchColumn());
-    $stats['out_of_stock'] = intval($pdo->query("SELECT COUNT(*) FROM products WHERE stock IS NULL OR stock <= 0")->fetchColumn());
-} catch (PDOException $e) {
-    error_log('Stats error: ' . $e->getMessage());
-}
+    $stats['total']        = $productsColl->countDocuments();
+    $stats['active']       = $productsColl->countDocuments(['$or' => [['status' => 'active'], ['status' => null]]]);
+    $stats['low_stock']    = $productsColl->countDocuments(['stock' => ['$gt' => 0, '$lte' => 5]]);
+    $stats['out_of_stock'] = $productsColl->countDocuments(['$or' => [['stock' => null], ['stock' => ['$lte' => 0]]]]);
+} catch (Exception $e) { error_log('Stats error: ' . $e->getMessage()); }
 
+$categories = [];
 try {
-    $stmt = $pdo->query("SELECT * FROM categories ORDER BY name");
-    $categories = $stmt->fetchAll();
-} catch (PDOException $e) {
-    $categories = [];
-}
+    $cursor = $db->selectCollection('categories')->find([], ['sort' => ['name' => 1]]);
+    foreach ($cursor as $c) $categories[] = ['id' => (string)$c['_id'], 'name' => $c['name'] ?? ''];
+} catch (Exception $e) {}
 
-// ===== FETCH SUPPLIERS FOR DROPDOWN =====
 $suppliers = [];
 try {
-    $stmt = $pdo->query("SELECT id, name FROM suppliers WHERE status = 'active' OR status IS NULL ORDER BY name");
-    $suppliers = $stmt->fetchAll();
-} catch (PDOException $e) {
-    error_log('Get suppliers error: ' . $e->getMessage());
-}
+    $cursor = $db->selectCollection('suppliers')->find(
+        ['$or' => [['status' => 'active'], ['status' => null]]],
+        ['sort' => ['name' => 1]]
+    );
+    foreach ($cursor as $s) $suppliers[] = ['id' => (string)$s['_id'], 'name' => $s['name'] ?? ''];
+} catch (Exception $e) { error_log('Get suppliers error: ' . $e->getMessage()); }
 
 $edit_product = null;
-if (isset($_GET['edit']) && is_numeric($_GET['edit'])) {
+if (isset($_GET['edit'])) {
     try {
-        $stmt = $pdo->prepare("SELECT * FROM products WHERE id = ?");
-        $stmt->execute([$_GET['edit']]);
-        $edit_product = $stmt->fetch();
-    } catch (PDOException $e) {
-        error_log('Get product for edit error: ' . $e->getMessage());
-    }
-}
-
-function jsEscape($str) {
-    if ($str === null) return '';
-    $str = str_replace("\\", "\\\\", $str);
-    $str = str_replace("'", "\\'", $str);
-    $str = str_replace('"', '\\"', $str);
-    $str = str_replace("\r", "\\r", $str);
-    $str = str_replace("\n", "\\n", $str);
-    $str = str_replace("\t", "\\t", $str);
-    return $str;
+        $edit_product = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($_GET['edit'])]);
+        if ($edit_product) $edit_product['id'] = (string)$edit_product['_id'];
+    } catch (Exception $e) { error_log('Get product for edit error: ' . $e->getMessage()); }
 }
 
 function buildQueryString($overrides = []) {
@@ -619,7 +491,6 @@ $page_title = 'Products';
     <link rel="shortcut icon" href="images/logo.png" type="image/x-icon">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        /* ... existing styles unchanged ... */
         .product-image-thumb { width: 50px; height: 50px; object-fit: cover; border-radius: 4px; }
         .status-badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; color: white; display: inline-block; }
         .status-active { background-color: #28a745; }
@@ -682,38 +553,11 @@ $page_title = 'Products';
         .existing-thumb .thumb-delete { position: absolute; top: 2px; right: 2px; background: rgba(220, 53, 69, 0.95); color: #fff; border: none; width: 20px; height: 20px; border-radius: 50%; cursor: pointer; font-size: 11px; display: flex; align-items: center; justify-content: center; padding: 0; z-index: 2; }
         .main-image-preview img { max-height: 100px; border-radius: 6px; border: 2px solid #e0e0e0; }
 
-        /* Supplier dropdown row with "+ Add" button */
-        .supplier-row {
-            display: flex;
-            gap: 6px;
-            align-items: stretch;
-        }
-        .supplier-row select {
-            flex: 1;
-            padding: 8px 10px;
-            border: 1px solid #ddd;
-            border-radius: 6px;
-            background: #fff;
-            color: #333;
-            font-size: 14px;
-        }
-        .supplier-row .add-supplier-btn {
-            background: #05573c;
-            color: #fff;
-            border: none;
-            padding: 0 12px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 13px;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 4px;
-            white-space: nowrap;
-        }
+        .supplier-row { display: flex; gap: 6px; align-items: stretch; }
+        .supplier-row select { flex: 1; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; background: #fff; color: #333; font-size: 14px; }
+        .supplier-row .add-supplier-btn { background: #05573c; color: #fff; border: none; padding: 0 12px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
         .supplier-row .add-supplier-btn:hover { background: #03402c; }
 
-        /* (Rest of existing view modal / lightbox styles unchanged) */
         #viewProductModal .modal-content { max-width: 900px; max-height: 90vh; overflow-y: auto; }
         .view-product-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
         .view-gallery { display: flex; flex-direction: column; gap: 12px; }
@@ -750,19 +594,15 @@ $page_title = 'Products';
     </style>
 </head>
 <body>
-    <?php include "header.php"?>
+    <?php include "header.php"; ?>
     <div class="admin-wrapper">
-        <?php include "sidebar.php" ?>
+        <?php include "sidebar.php"; ?>
 
         <main class="admin-main">
             <header class="admin-header" style="margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                 <div>
-                    <h1 style="margin:0; font-size:22px;">
-                        <i class="fas fa-box"></i> Products
-                    </h1>
-                    <p style="margin:4px 0 0; color:#888; font-size:13px;">
-                        Manage your product catalog, images, and stock.
-                    </p>
+                    <h1 style="margin:0; font-size:22px;"><i class="fas fa-box"></i> Products</h1>
+                    <p style="margin:4px 0 0; color:#888; font-size:13px;">Manage your product catalog, images, and stock.</p>
                 </div>
                 <button class="btn-primary" onclick="openModal('addProductModal')">
                     <i class="fas fa-plus"></i> Add Product
@@ -776,7 +616,6 @@ $page_title = 'Products';
                 </div>
             <?php endif; ?>
 
-            <!-- STATS -->
             <div class="stats-row">
                 <div class="stat-card">
                     <div class="stat-icon"><i class="fas fa-boxes"></i></div>
@@ -808,7 +647,6 @@ $page_title = 'Products';
                 </div>
             </div>
 
-            <!-- TOOLBAR (unchanged) -->
             <div class="toolbar-card">
                 <form method="GET" action="manage_products.php" id="filterForm" onsubmit="return false;">
                     <div class="toolbar-row">
@@ -820,7 +658,7 @@ $page_title = 'Products';
                         <select name="category" class="toolbar-select <?php echo $filter_cat == 0 ? 'is-placeholder' : ''; ?>">
                             <option value="">All Categories</option>
                             <?php foreach ($categories as $cat): ?>
-                                <option value="<?php echo $cat['id']; ?>" <?php echo $filter_cat == $cat['id'] ? 'selected' : ''; ?>><?php echo htmlspecialchars($cat['name']); ?></option>
+                                <option value="<?php echo htmlspecialchars($cat['id']); ?>" <?php echo $filter_cat == $cat['id'] ? 'selected' : ''; ?>><?php echo htmlspecialchars($cat['name']); ?></option>
                             <?php endforeach; ?>
                         </select>
                         <select name="status" class="toolbar-select <?php echo $filter_status === '' ? 'is-placeholder' : ''; ?>">
@@ -857,7 +695,6 @@ $page_title = 'Products';
                 </div>
             </div>
 
-            <!-- TABLE (unchanged) -->
             <div class="table-card">
                 <div id="tableContainer">
                 <?php if (count($products) > 0): ?>
@@ -878,13 +715,13 @@ $page_title = 'Products';
                             </thead>
                             <tbody>
                                 <?php foreach ($products as $product): ?>
-                                    <?php 
+                                    <?php
                                     $img_src = getProductImage($product['image'] ?? null, $product['image_url'] ?? null);
                                     $is_cloudinary = !empty($product['image_url']) && strpos($product['image_url'], 'cloudinary.com') !== false;
                                     $stock_val = intval($product['stock'] ?? 0);
                                     $status_val = $product['status'] ?? 'active';
-                                    // prefer suppliers.name if linked, else legacy text
                                     $supplier_display = $product['supplier_display_name'] ?: ($product['supplier'] ?? '');
+                                    $pid = htmlspecialchars($product['id'], ENT_QUOTES);
                                     ?>
                                     <tr>
                                         <td>
@@ -908,11 +745,11 @@ $page_title = 'Products';
                                         <td><span class="status-badge status-<?php echo htmlspecialchars($status_val); ?>"><?php echo htmlspecialchars($status_val); ?></span></td>
                                         <td>
                                             <div class="action-buttons">
-                                                <button class="btn-view" onclick="viewProduct(<?php echo $product['id']; ?>)" title="View details"><i class="fas fa-eye"></i></button>
-                                                <button class="btn-edit" onclick="editProduct(<?php echo $product['id']; ?>)" title="Edit"><i class="fas fa-edit"></i></button>
+                                                <button class="btn-view" onclick="viewProduct('<?php echo $pid; ?>')" title="View details"><i class="fas fa-eye"></i></button>
+                                                <button class="btn-edit" onclick="editProduct('<?php echo $pid; ?>')" title="Edit"><i class="fas fa-edit"></i></button>
                                                 <form method="POST" onsubmit="return confirm('Are you sure you want to delete this product?')">
                                                     <input type="hidden" name="action" value="delete">
-                                                    <input type="hidden" name="id" value="<?php echo $product['id']; ?>">
+                                                    <input type="hidden" name="id" value="<?php echo $pid; ?>">
                                                     <button type="submit" class="btn-delete" title="Delete"><i class="fas fa-trash"></i></button>
                                                 </form>
                                             </div>
@@ -934,7 +771,6 @@ $page_title = 'Products';
         </main>
     </div>
 
-    <!-- VIEW PRODUCT MODAL (unchanged) -->
     <div id="viewProductModal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -947,7 +783,6 @@ $page_title = 'Products';
         </div>
     </div>
 
-    <!-- ADMIN LIGHTBOX (unchanged) -->
     <div class="adm-lightbox" id="admLightbox">
         <button class="adm-lb-close" onclick="closeAdmLightbox()"><i class="fas fa-times"></i></button>
         <button class="adm-lb-nav prev" onclick="admLightboxPrev()"><i class="fas fa-chevron-left"></i></button>
@@ -955,7 +790,6 @@ $page_title = 'Products';
         <button class="adm-lb-nav next" onclick="admLightboxNext()"><i class="fas fa-chevron-right"></i></button>
     </div>
 
-    <!-- ADD PRODUCT MODAL -->
     <div id="addProductModal" class="modal">
         <div class="modal-content" style="max-width: 650px;">
             <div class="modal-header">
@@ -985,7 +819,7 @@ $page_title = 'Products';
                         <select name="category_id">
                             <option value="">Select Category</option>
                             <?php foreach ($categories as $category): ?>
-                                <option value="<?php echo $category['id']; ?>"><?php echo htmlspecialchars($category['name']); ?></option>
+                                <option value="<?php echo htmlspecialchars($category['id']); ?>"><?php echo htmlspecialchars($category['name']); ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -1007,7 +841,7 @@ $page_title = 'Products';
                             <select name="supplier_id" id="addSupplierSelect">
                                 <option value="">— No supplier —</option>
                                 <?php foreach ($suppliers as $s): ?>
-                                    <option value="<?php echo $s['id']; ?>"><?php echo htmlspecialchars($s['name']); ?></option>
+                                    <option value="<?php echo htmlspecialchars($s['id']); ?>"><?php echo htmlspecialchars($s['name']); ?></option>
                                 <?php endforeach; ?>
                             </select>
                             <button type="button" class="add-supplier-btn" onclick="openAddSupplierModal('addSupplierSelect')" title="Add new supplier">
@@ -1055,7 +889,6 @@ $page_title = 'Products';
         </div>
     </div>
 
-    <!-- EDIT PRODUCT MODAL -->
     <div id="editProductModal" class="modal">
         <div class="modal-content" style="max-width: 650px;">
             <div class="modal-header">
@@ -1086,7 +919,7 @@ $page_title = 'Products';
                         <select name="category_id" id="editProductCategory">
                             <option value="">Select Category</option>
                             <?php foreach ($categories as $category): ?>
-                                <option value="<?php echo $category['id']; ?>"><?php echo htmlspecialchars($category['name']); ?></option>
+                                <option value="<?php echo htmlspecialchars($category['id']); ?>"><?php echo htmlspecialchars($category['name']); ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -1108,7 +941,7 @@ $page_title = 'Products';
                             <select name="supplier_id" id="editSupplierSelect">
                                 <option value="">— No supplier —</option>
                                 <?php foreach ($suppliers as $s): ?>
-                                    <option value="<?php echo $s['id']; ?>"><?php echo htmlspecialchars($s['name']); ?></option>
+                                    <option value="<?php echo htmlspecialchars($s['id']); ?>"><?php echo htmlspecialchars($s['name']); ?></option>
                                 <?php endforeach; ?>
                             </select>
                             <button type="button" class="add-supplier-btn" onclick="openAddSupplierModal('editSupplierSelect')" title="Add new supplier">
@@ -1162,9 +995,6 @@ $page_title = 'Products';
         </div>
     </div>
 
-    <!-- ============================================
-         INLINE "ADD SUPPLIER" MODAL
-         ============================================ -->
     <div id="addSupplierModal" class="modal">
         <div class="modal-content" style="max-width: 480px;">
             <div class="modal-header">
@@ -1201,26 +1031,23 @@ $page_title = 'Products';
     <script>
         var productData = {};
         <?php foreach ($products as $product): ?>
-            productData[<?php echo $product['id']; ?>] = {
-                id: <?php echo $product['id']; ?>,
-                name: '<?php echo jsEscape($product['name']); ?>',
-                description: '<?php echo jsEscape($product['description'] ?? ''); ?>',
-                price: '<?php echo $product['price']; ?>',
-                category_id: '<?php echo $product['category_id'] ?? ''; ?>',
-                category_name: '<?php echo jsEscape($product['category_name'] ?? 'Uncategorized'); ?>',
-                status: '<?php echo jsEscape($product['status'] ?? 'active'); ?>',
-                stock: '<?php echo intval($product['stock'] ?? 0); ?>',
-                sku: '<?php echo jsEscape($product['sku'] ?? ''); ?>',
-                supplier_id: '<?php echo intval($product['supplier_id'] ?? 0); ?>',
-                supplier: '<?php echo jsEscape($product['supplier_display_name'] ?? $product['supplier'] ?? ''); ?>',
-                image: '<?php echo $product['image'] ? jsEscape($product['image']) : ''; ?>',
-                image_url: '<?php echo $product['image_url'] ? jsEscape($product['image_url']) : ''; ?>'
+            productData[<?php echo json_encode($product['id']); ?>] = {
+                id: <?php echo json_encode($product['id']); ?>,
+                name: <?php echo json_encode($product['name'] ?? ''); ?>,
+                description: <?php echo json_encode($product['description'] ?? ''); ?>,
+                price: <?php echo json_encode((float)($product['price'] ?? 0)); ?>,
+                category_id: <?php echo json_encode((string)($product['category_id'] ?? '')); ?>,
+                category_name: <?php echo json_encode($product['category_name'] ?? 'Uncategorized'); ?>,
+                status: <?php echo json_encode($product['status'] ?? 'active'); ?>,
+                stock: <?php echo intval($product['stock'] ?? 0); ?>,
+                sku: <?php echo json_encode($product['sku'] ?? ''); ?>,
+                supplier_id: <?php echo json_encode((string)($product['supplier_id'] ?? '')); ?>,
+                supplier: <?php echo json_encode($product['supplier_display_name'] ?? $product['supplier'] ?? ''); ?>,
+                image: <?php echo json_encode($product['image'] ?? ''); ?>,
+                image_url: <?php echo json_encode($product['image_url'] ?? ''); ?>
             };
         <?php endforeach; ?>
 
-        // ============================================
-        // INLINE SUPPLIER MODAL
-        // ============================================
         var targetSupplierSelectId = null;
 
         function openAddSupplierModal(selectId) {
@@ -1267,7 +1094,6 @@ $page_title = 'Products';
                         return;
                     }
 
-                    // Add the new option to BOTH supplier selects
                     ['addSupplierSelect', 'editSupplierSelect'].forEach(function(id) {
                         var sel = document.getElementById(id);
                         if (!sel) return;
@@ -1277,7 +1103,6 @@ $page_title = 'Products';
                         sel.appendChild(opt);
                     });
 
-                    // Select it in the target dropdown
                     if (targetSupplierSelectId) {
                         document.getElementById(targetSupplierSelectId).value = res.id;
                     }
@@ -1293,9 +1118,6 @@ $page_title = 'Products';
                 });
         }
 
-        // ============================================
-        // STANDARD MODAL HELPERS
-        // ============================================
         function openModal(id) {
             document.getElementById(id).style.display = 'block';
             document.body.style.overflow = 'hidden';
@@ -1305,33 +1127,38 @@ $page_title = 'Products';
             document.body.style.overflow = 'auto';
         }
 
-        // ... (live search block unchanged from previous file) ...
         (function() {
-            const input         = document.getElementById('searchInput');
-            const clearBtn      = document.getElementById('clearSearchBtn');
-            const form          = document.getElementById('filterForm');
+            const input          = document.getElementById('searchInput');
+            const clearBtn       = document.getElementById('clearSearchBtn');
+            const form           = document.getElementById('filterForm');
             const tableContainer = document.getElementById('tableContainer');
             const resultsCount   = document.getElementById('resultsCount');
             const searchWrap     = document.getElementById('searchWrap');
             if (!input || !form || !tableContainer) return;
+
             let debounceTimer = null;
             function updateClearBtn() { if (clearBtn) clearBtn.classList.toggle('visible', input.value.length > 0); }
             updateClearBtn();
+
             function buildQuery() {
-                const data = new FormData(form); const params = new URLSearchParams();
+                const data = new FormData(form);
+                const params = new URLSearchParams();
                 for (const [k, v] of data.entries()) if (v !== '') params.append(k, v);
                 return params.toString();
             }
+
             function liveSearch() {
                 const query = buildQuery();
                 searchWrap.classList.add('loading');
                 tableContainer.style.opacity = '0.5';
+
                 fetch('includes/ajax.php?action=admin_search_products&' + query)
                     .then(r => r.json())
                     .then(res => {
                         searchWrap.classList.remove('loading');
                         tableContainer.style.opacity = '1';
                         if (!res.success) return;
+
                         if (res.shown === 0) {
                             tableContainer.innerHTML = '<div style="text-align:center;padding:60px 20px;color:#888;"><i class="fas fa-box-open" style="font-size:56px;display:block;margin-bottom:16px;opacity:0.3;"></i><h3 style="margin:0 0 8px;color:#555;">No products found</h3></div>';
                         } else {
@@ -1341,13 +1168,25 @@ $page_title = 'Products';
                                 const endOffset = Math.min(res.page * 12, res.total);
                                 let linksHtml = '';
                                 linksHtml += `<a href="#" class="page-link ${res.page <= 1 ? 'disabled' : ''}" data-page="${res.page - 1}"><i class="fas fa-chevron-left"></i></a>`;
-                                const range = 2; const startP = Math.max(1, res.page - range); const endP = Math.min(res.total_pages, res.page + range);
-                                if (startP > 1) { linksHtml += `<a href="#" class="page-link" data-page="1">1</a>`; if (startP > 2) linksHtml += `<span class="page-ellipsis">…</span>`; }
-                                for (let i = startP; i <= endP; i++) { const active = i === res.page; linksHtml += `<a href="#" class="page-link ${active ? 'active' : ''}" data-page="${i}">${i}</a>`; }
-                                if (endP < res.total_pages) { if (endP < res.total_pages - 1) linksHtml += `<span class="page-ellipsis">…</span>`; linksHtml += `<a href="#" class="page-link" data-page="${res.total_pages}">${res.total_pages}</a>`; }
+                                const range = 2;
+                                const startP = Math.max(1, res.page - range);
+                                const endP = Math.min(res.total_pages, res.page + range);
+                                if (startP > 1) {
+                                    linksHtml += `<a href="#" class="page-link" data-page="1">1</a>`;
+                                    if (startP > 2) linksHtml += `<span class="page-ellipsis">…</span>`;
+                                }
+                                for (let i = startP; i <= endP; i++) {
+                                    const active = i === res.page;
+                                    linksHtml += `<a href="#" class="page-link ${active ? 'active' : ''}" data-page="${i}">${i}</a>`;
+                                }
+                                if (endP < res.total_pages) {
+                                    if (endP < res.total_pages - 1) linksHtml += `<span class="page-ellipsis">…</span>`;
+                                    linksHtml += `<a href="#" class="page-link" data-page="${res.total_pages}">${res.total_pages}</a>`;
+                                }
                                 linksHtml += `<a href="#" class="page-link ${res.page >= res.total_pages ? 'disabled' : ''}" data-page="${res.page + 1}"><i class="fas fa-chevron-right"></i></a>`;
                                 paginationHtml = `<div class="pagination"><div class="pagination-info">Showing <strong>${startOffset}</strong>–<strong>${endOffset}</strong> of <strong>${res.total}</strong></div><div class="pagination-links">${linksHtml}</div></div>`;
                             }
+
                             tableContainer.innerHTML = `
                                 <div class="table-inner">
                                     <table class="admin-table" id="productsTable">
@@ -1357,6 +1196,7 @@ $page_title = 'Products';
                                         <tbody>${res.html}</tbody>
                                     </table>
                                 </div>${paginationHtml}`;
+
                             tableContainer.querySelectorAll('.pagination-links .page-link').forEach(link => {
                                 link.addEventListener('click', function(e) {
                                     e.preventDefault();
@@ -1371,6 +1211,7 @@ $page_title = 'Products';
                                 });
                             });
                         }
+
                         if (resultsCount) {
                             resultsCount.innerHTML = 'Showing <strong>' + res.shown + '</strong> of <strong>' + res.total + '</strong> products';
                         }
@@ -1383,19 +1224,31 @@ $page_title = 'Products';
                         tableContainer.style.opacity = '1';
                     });
             }
+
             input.addEventListener('input', function() {
                 updateClearBtn();
                 clearTimeout(debounceTimer);
                 debounceTimer = setTimeout(liveSearch, 400);
             });
+
             if (clearBtn) {
                 clearBtn.addEventListener('click', function() {
-                    input.value = ''; updateClearBtn(); clearTimeout(debounceTimer); liveSearch(); input.focus();
+                    input.value = '';
+                    updateClearBtn();
+                    clearTimeout(debounceTimer);
+                    liveSearch();
+                    input.focus();
                 });
             }
+
             input.addEventListener('keydown', function(e) {
-                if (e.key === 'Enter') { e.preventDefault(); clearTimeout(debounceTimer); liveSearch(); }
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    clearTimeout(debounceTimer);
+                    liveSearch();
+                }
             });
+
             form.querySelectorAll('select').forEach(sel => {
                 sel.addEventListener('change', function() {
                     clearTimeout(debounceTimer);
@@ -1404,14 +1257,12 @@ $page_title = 'Products';
             });
         })();
 
-        // ============================================
-        // IMAGE PREVIEW + GALLERY (unchanged)
-        // ============================================
         function previewImages(input, previewContainerId, multiple) {
             const container = document.getElementById(previewContainerId);
             if (!container) return;
             container.innerHTML = '';
             if (!input.files || input.files.length === 0) return;
+
             const files = multiple ? Array.from(input.files) : [input.files[0]];
             files.forEach((file, index) => {
                 if (!file.type.startsWith('image/')) return;
@@ -1429,18 +1280,19 @@ $page_title = 'Products';
         function loadExistingGallery(productId) {
             const container = document.getElementById('editExistingGallery');
             container.innerHTML = '<small style="color:#888;">Loading…</small>';
-            fetch('includes/ajax.php?action=get_product_images&id=' + productId)
+            fetch('includes/ajax.php?action=get_product_images&id=' + encodeURIComponent(productId))
                 .then(r => r.json())
                 .then(res => {
                     container.innerHTML = '';
                     if (!res.success || !res.images || !res.images.length) {
-                        container.innerHTML = '<small style="color:#888;">No gallery images</small>'; return;
+                        container.innerHTML = '<small style="color:#888;">No gallery images</small>';
+                        return;
                     }
                     res.images.forEach(img => {
                         const isPrimary = img.is_primary == 1 || img.is_primary === true;
                         const wrap = document.createElement('div');
                         wrap.className = 'existing-thumb' + (isPrimary ? ' primary' : '');
-                        wrap.innerHTML = `<img src="${img.image_url}">${isPrimary ? '<span class="thumb-label">MAIN</span>' : ''}${!isPrimary ? `<button type="button" class="thumb-delete" onclick="deleteGalleryImage(${img.id})">×</button>` : ''}`;
+                        wrap.innerHTML = `<img src="${img.image_url}">${isPrimary ? '<span class="thumb-label">MAIN</span>' : ''}${!isPrimary ? `<button type="button" class="thumb-delete" onclick="deleteGalleryImage('${img.id}')">×</button>` : ''}`;
                         container.appendChild(wrap);
                     });
                 })
@@ -1458,18 +1310,17 @@ $page_title = 'Products';
             });
         }
 
-        // ============================================
-        // VIEW PRODUCT + LIGHTBOX (unchanged)
-        // ============================================
         let viewGallery = [];
         let viewGalleryIndex = 0;
 
         function viewProduct(productId) {
             const data = productData[productId];
             if (!data) { alert('Product not found'); return; }
+
             document.getElementById('viewProductContent').innerHTML = '<p style="text-align:center;padding:40px;color:#888;"><i class="fas fa-spinner fa-spin"></i> Loading gallery…</p>';
             openModal('viewProductModal');
-            fetch('includes/ajax.php?action=get_product_images&id=' + productId)
+
+            fetch('includes/ajax.php?action=get_product_images&id=' + encodeURIComponent(productId))
                 .then(r => r.json())
                 .then(res => {
                     let images = [];
@@ -1492,6 +1343,7 @@ $page_title = 'Products';
             const hasMultiple = viewGallery.length > 1;
             const isCloudinary = data.image_url && data.image_url.includes('cloudinary.com');
             const stockVal = parseInt(data.stock) || 0;
+
             let thumbsHtml = '';
             if (hasMultiple) {
                 thumbsHtml = '<div class="view-thumbs" id="viewThumbs">';
@@ -1500,6 +1352,7 @@ $page_title = 'Products';
                 });
                 thumbsHtml += '</div>';
             }
+
             const html = `
                 <div class="view-product-grid">
                     <div class="view-gallery">
@@ -1522,33 +1375,41 @@ $page_title = 'Products';
                         <div class="view-section-title">Description</div>
                         <div class="view-description">${escapeHtml(data.description || 'No description provided.')}</div>
                         <div class="view-section-title">Details</div>
-                        <div class="view-data-row"><span class="label">Product ID</span><span class="value">#${data.id}</span></div>
+                        <div class="view-data-row"><span class="label">Product ID</span><span class="value">#${escapeHtml(String(data.id).slice(-6))}</span></div>
                         ${data.sku ? `<div class="view-data-row"><span class="label">SKU</span><span class="value">${escapeHtml(data.sku)}</span></div>` : ''}
                         ${data.supplier ? `<div class="view-data-row"><span class="label">Supplier</span><span class="value">${escapeHtml(data.supplier)}</span></div>` : ''}
                         <div class="view-data-row"><span class="label">Images</span><span class="value">${viewGallery.length}</span></div>
                     </div>
                 </div>`;
+
             document.getElementById('viewProductContent').innerHTML = html;
+
             document.querySelectorAll('#viewThumbs .view-thumb').forEach(thumb => {
                 thumb.addEventListener('click', function() { setViewImage(parseInt(this.dataset.index)); });
             });
         }
+
         function setViewImage(idx) {
             if (idx < 0) idx = viewGallery.length - 1;
             if (idx >= viewGallery.length) idx = 0;
             viewGalleryIndex = idx;
             const mainImg = document.getElementById('viewMainImage');
             const counter = document.getElementById('viewImageCounter');
-            if (mainImg) { mainImg.style.opacity = '0.4'; setTimeout(() => { mainImg.src = viewGallery[idx]; mainImg.style.opacity = '1'; }, 100); }
+            if (mainImg) {
+                mainImg.style.opacity = '0.4';
+                setTimeout(() => { mainImg.src = viewGallery[idx]; mainImg.style.opacity = '1'; }, 100);
+            }
             if (counter) counter.textContent = idx + 1;
             document.querySelectorAll('#viewThumbs .view-thumb').forEach((t, i) => t.classList.toggle('active', i === idx));
         }
         function viewGalleryPrev() { setViewImage(viewGalleryIndex - 1); }
         function viewGalleryNext() { setViewImage(viewGalleryIndex + 1); }
+
         function escapeHtml(str) {
             if (str === null || str === undefined) return '';
             return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
+
         function openAdmLightbox(idx) {
             if (!viewGallery.length) return;
             document.getElementById('admLightboxImg').src = viewGallery[idx];
@@ -1562,9 +1423,6 @@ $page_title = 'Products';
         function admLightboxPrev() { setViewImage(viewGalleryIndex - 1); document.getElementById('admLightboxImg').src = viewGallery[viewGalleryIndex]; }
         function admLightboxNext() { setViewImage(viewGalleryIndex + 1); document.getElementById('admLightboxImg').src = viewGallery[viewGalleryIndex]; }
 
-        // ============================================
-        // EDIT PRODUCT
-        // ============================================
         function editProduct(productId) {
             var data = productData[productId];
             if (!data) { alert('Product data not found!'); return; }
@@ -1578,7 +1436,6 @@ $page_title = 'Products';
             document.getElementById('editProductStock').value = data.stock;
             document.getElementById('editProductSku').value = data.sku;
 
-            // Set the supplier dropdown value
             var sel = document.getElementById('editSupplierSelect');
             sel.value = data.supplier_id || '';
 
@@ -1599,7 +1456,9 @@ $page_title = 'Products';
         }
 
         <?php if ($edit_product): ?>
-            window.onload = function() { editProduct(<?php echo $edit_product['id']; ?>); };
+            window.addEventListener('DOMContentLoaded', function() {
+                editProduct(<?php echo json_encode($edit_product['id']); ?>);
+            });
         <?php endif; ?>
 
         window.onclick = function(event) {
