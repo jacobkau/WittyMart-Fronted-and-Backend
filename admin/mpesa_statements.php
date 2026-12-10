@@ -1,230 +1,237 @@
 <?php
-
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-// ============================================
-// AJAX: EXPORT CSV
-// ============================================
+$ordersColl = $db->selectCollection('orders');
+
+function mpesaFormatDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('d M Y, H:i');
+    if ($ts) { $t = strtotime((string)$ts); return $t ? date('d M Y, H:i', $t) : '—'; }
+    return '—';
+}
+
+function mpesaFormatDateShort($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('Y-m-d');
+    if ($ts) { $t = strtotime((string)$ts); return $t ? date('Y-m-d', $t) : ''; }
+    return '';
+}
+
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     try {
-        $stmt = $pdo->query("
-            SELECT
-                o.order_number,
-                o.payment_method,
-                o.mpesa_receipt,
-                o.mpesa_phone,
-                o.paybill_number,
-                o.paybill_account,
-                o.total,
-                o.shipping_fee,
-                o.payment_status,
-                o.status,
-                o.paid_at,
-                o.created_at,
-                u.name AS customer_name,
-                u.email AS customer_email
-            FROM orders o
-            LEFT JOIN users u ON o.user_id = u.id
-            WHERE o.payment_method IN ('mpesa','paybill')
-            ORDER BY o.created_at DESC
-        ");
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $cursor = $ordersColl->find(
+            ['payment_method' => ['$in' => ['mpesa','paybill']]],
+            ['sort' => ['created_at' => -1]]
+        );
+
+        $usersColl = $db->selectCollection('users');
+        $userCache = [];
 
         header('Content-Type: text/csv');
         header('Content-Disposition: attachment; filename="mpesa_statements_' . date('Ymd_His') . '.csv"');
         $out = fopen('php://output', 'w');
         fputcsv($out, ['Order #', 'Method', 'M-Pesa Receipt', 'Phone', 'Paybill #', 'Paybill Acct', 'Total (Ksh)', 'Shipping', 'Payment Status', 'Order Status', 'Paid At', 'Created At', 'Customer', 'Email']);
-        foreach ($rows as $r) {
+
+        foreach ($cursor as $o) {
+            $uid = (string)($o['user_id'] ?? '');
+            if ($uid !== '' && !array_key_exists($uid, $userCache)) {
+                try {
+                    $u = $usersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($uid)], ['projection' => ['name' => 1, 'email' => 1]]);
+                    $userCache[$uid] = ['name' => $u['name'] ?? '', 'email' => $u['email'] ?? ''];
+                } catch (Exception $e) {
+                    $userCache[$uid] = ['name' => '', 'email' => ''];
+                }
+            }
+            $un = $userCache[$uid]['name'] ?? '';
+            $ue = $userCache[$uid]['email'] ?? '';
+
             fputcsv($out, [
-                $r['order_number'], $r['payment_method'],
-                $r['mpesa_receipt'], $r['mpesa_phone'],
-                $r['paybill_number'], $r['paybill_account'],
-                $r['total'], $r['shipping_fee'], $r['payment_status'], $r['status'],
-                $r['paid_at'], $r['created_at'], $r['customer_name'], $r['customer_email']
+                $o['order_number'] ?? '',
+                $o['payment_method'] ?? '',
+                $o['mpesa_receipt'] ?? '',
+                $o['mpesa_phone'] ?? '',
+                $o['paybill_number'] ?? '',
+                $o['paybill_account'] ?? '',
+                $o['total'] ?? 0,
+                $o['shipping_fee'] ?? 0,
+                $o['payment_status'] ?? '',
+                $o['status'] ?? '',
+                mpesaFormatDate($o['paid_at'] ?? null),
+                mpesaFormatDate($o['created_at'] ?? null),
+                $un,
+                $ue,
             ]);
         }
         fclose($out);
         exit;
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('M-Pesa CSV export error: ' . $e->getMessage());
     }
 }
 
-// ============================================
-// HANDLE MANUAL ACTIONS
-// ============================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
 
     try {
         switch ($action) {
             case 'mark_paid':
-                $order_id = intval($_POST['id'] ?? 0);
+                $order_id = trim($_POST['id'] ?? '');
                 $receipt  = sanitize($_POST['receipt'] ?? '');
-                if ($order_id) {
-                    $stmt = $pdo->prepare("
-                        UPDATE orders
-                        SET payment_status = 'paid',
-                            mpesa_receipt = COALESCE(NULLIF(?, ''), mpesa_receipt),
-                            payment_reference = COALESCE(NULLIF(?, ''), payment_reference),
-                            paid_at = COALESCE(paid_at, NOW()),
-                            status = 'processing',
-                            updated_at = NOW()
-                        WHERE id = ?
-                    ");
-                    $stmt->execute([$receipt, $receipt, $order_id]);
+                if ($order_id !== '') {
+                    $oid = new MongoDB\BSON\ObjectId($order_id);
+                    $existing = $ordersColl->findOne(['_id' => $oid]);
+                    if ($existing) {
+                        $set = [
+                            'payment_status' => 'paid',
+                            'status'         => 'processing',
+                            'updated_at'     => new MongoDB\BSON\UTCDateTime(),
+                        ];
+                        if ($receipt !== '') {
+                            $set['mpesa_receipt']      = $receipt;
+                            $set['payment_reference']  = $receipt;
+                        }
+                        if (empty($existing['paid_at'])) {
+                            $set['paid_at'] = new MongoDB\BSON\UTCDateTime();
+                        }
+                        $ordersColl->updateOne(['_id' => $oid], ['$set' => $set]);
 
-                    if (function_exists('logActivity')) {
                         logActivity('mpesa_mark_paid', 'Marked order ID ' . $order_id . ' as paid', $_SESSION['user_id'], $_SESSION['user_name']);
+                        $message     = 'Order marked as paid.' . ($receipt ? ' Receipt: ' . htmlspecialchars($receipt) : '');
+                        $messageType = 'success';
                     }
-
-                    $message = 'Order marked as paid.' . ($receipt ? ' Receipt: ' . htmlspecialchars($receipt) : '');
-                    $messageType = 'success';
                 }
                 break;
 
             case 'mark_failed':
-                $order_id = intval($_POST['id'] ?? 0);
-                if ($order_id) {
-                    $pdo->prepare("
-                        UPDATE orders
-                        SET payment_status = 'failed',
-                            updated_at = NOW()
-                        WHERE id = ?
-                    ")->execute([$order_id]);
-
-                    if (function_exists('logActivity')) {
-                        logActivity('mpesa_mark_failed', 'Marked order ID ' . $order_id . ' as failed', $_SESSION['user_id'], $_SESSION['user_name']);
-                    }
-
-                    $message = 'Order marked as failed.';
+                $order_id = trim($_POST['id'] ?? '');
+                if ($order_id !== '') {
+                    $ordersColl->updateOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($order_id)],
+                        ['$set' => ['payment_status' => 'failed', 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+                    );
+                    logActivity('mpesa_mark_failed', 'Marked order ID ' . $order_id . ' as failed', $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Order marked as failed.';
                     $messageType = 'success';
                 }
                 break;
 
             case 'retry_stk':
-                $order_id = intval($_POST['id'] ?? 0);
-                if ($order_id) {
-                    $stmt = $pdo->prepare("SELECT * FROM orders WHERE id = ?");
-                    $stmt->execute([$order_id]);
-                    $order = $stmt->fetch();
-
+                $order_id = trim($_POST['id'] ?? '');
+                if ($order_id !== '') {
+                    $order = $ordersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($order_id)]);
                     if (!$order) {
-                        $message = 'Order not found.';
-                        $messageType = 'error';
-                        break;
+                        $message = 'Order not found.'; $messageType = 'error'; break;
                     }
-
-                    // Guard: only M-Pesa orders can be retried via STK
                     if (($order['payment_method'] ?? '') !== 'mpesa') {
                         $message = 'This order is not an M-Pesa (STK push) order. Retry is only available for M-Pesa payments.';
-                        $messageType = 'error';
-                        break;
+                        $messageType = 'error'; break;
                     }
-
                     if (empty($order['mpesa_phone'])) {
-                        $message = 'No M-Pesa phone on this order.';
-                        $messageType = 'error';
-                        break;
+                        $message = 'No M-Pesa phone on this order.'; $messageType = 'error'; break;
                     }
 
-                    require_once '../includes/mpesa_service.php';
-                    $mpesa = new MpesaService();
+                    require_once __DIR__ . '/../includes/mpesa_service.php';
+                    $mpesa      = new MpesaService();
                     $normalized = MpesaService::normalizePhone($order['mpesa_phone']);
-
                     $push = $mpesa->stkPush(
                         $normalized,
-                        (int) ceil((float)$order['total']),
-                        'ORD' . $order['id'],
+                        (int) ceil((float)($order['total'] ?? 0)),
+                        'ORD' . $order_id,
                         'WittyMart Retry'
                     );
 
                     if ($push && !empty($push['CheckoutRequestID'])) {
-                        $pdo->prepare("
-                            UPDATE orders
-                            SET mpesa_checkout_id = ?,
-                                payment_reference = ?,
-                                payment_status = 'awaiting_payment',
-                                updated_at = NOW()
-                            WHERE id = ?
-                        ")->execute([$push['CheckoutRequestID'], $push['CheckoutRequestID'], $order_id]);
-
-                        $message = 'STK Push re-sent to ' . htmlspecialchars($order['mpesa_phone']);
+                        $ordersColl->updateOne(
+                            ['_id' => $order['_id']],
+                            ['$set' => [
+                                'mpesa_checkout_id' => $push['CheckoutRequestID'],
+                                'payment_reference' => $push['CheckoutRequestID'],
+                                'payment_status'    => 'awaiting_payment',
+                                'updated_at'        => new MongoDB\BSON\UTCDateTime(),
+                            ]]
+                        );
+                        $message     = 'STK Push re-sent to ' . htmlspecialchars($order['mpesa_phone']);
                         $messageType = 'success';
                     } else {
-                        $message = 'STK Push failed. Check logs.';
-                        $messageType = 'error';
+                        $message = 'STK Push failed. Check logs.'; $messageType = 'error';
                     }
                 }
                 break;
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('M-Pesa action error: ' . $e->getMessage());
-        $message = 'Database error: ' . $e->getMessage();
-        $messageType = 'error';
-    } catch (Throwable $e) {
-        error_log('M-Pesa action exception: ' . $e->getMessage());
         $message = 'Error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// ============================================
-// FETCH ALL M-PESA / PAYBILL ORDERS
-// ============================================
 $orders = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT
-            o.*,
-            u.name AS customer_name,
-            u.email AS customer_email
-        FROM orders o
-        LEFT JOIN users u ON o.user_id = u.id
-        WHERE o.payment_method IN ('mpesa','paybill')
-        ORDER BY o.created_at DESC
-    ");
-    $stmt->execute();
-    $orders = $stmt->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $e) {
+    $usersColl = $db->selectCollection('users');
+    $userCache = [];
+    $cursor = $ordersColl->find(
+        ['payment_method' => ['$in' => ['mpesa','paybill']]],
+        ['sort' => ['created_at' => -1]]
+    );
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+
+        if (isset($arr['total']) && $arr['total'] instanceof MongoDB\BSON\Decimal128) {
+            $arr['total'] = (float)$arr['total']->__toString();
+        } else {
+            $arr['total'] = (float)($arr['total'] ?? 0);
+        }
+        if (isset($arr['shipping_fee']) && $arr['shipping_fee'] instanceof MongoDB\BSON\Decimal128) {
+            $arr['shipping_fee'] = (float)$arr['shipping_fee']->__toString();
+        }
+
+        $uid = (string)($arr['user_id'] ?? '');
+        if ($uid !== '' && !array_key_exists($uid, $userCache)) {
+            try {
+                $u = $usersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($uid)], ['projection' => ['name' => 1, 'email' => 1]]);
+                $userCache[$uid] = ['name' => $u['name'] ?? '', 'email' => $u['email'] ?? ''];
+            } catch (Exception $e) {
+                $userCache[$uid] = ['name' => '', 'email' => ''];
+            }
+        }
+        $arr['customer_name']  = $userCache[$uid]['name'] ?? '';
+        $arr['customer_email'] = $userCache[$uid]['email'] ?? '';
+
+        $orders[] = $arr;
+    }
+} catch (Exception $e) {
     error_log('M-Pesa orders fetch error: ' . $e->getMessage());
-    $orders = [];
 }
 
-// ============================================
-// STATS
-// ============================================
-$total_orders      = count($orders);
-$paid_orders       = 0;
-$awaiting_orders   = 0;
-$failed_orders     = 0;
-$paid_total        = 0.0;
-$awaiting_total    = 0.0;
-$failed_total      = 0.0;
-$today_total       = 0.0;
-$today_count       = 0;
-$today             = date('Y-m-d');
+$total_orders    = count($orders);
+$paid_orders     = 0;
+$awaiting_orders = 0;
+$failed_orders   = 0;
+$paid_total      = 0.0;
+$awaiting_total  = 0.0;
+$failed_total    = 0.0;
+$today_total     = 0.0;
+$today_count     = 0;
+$todayStart      = strtotime('today');
+$todayEnd        = strtotime('tomorrow');
 
 foreach ($orders as $o) {
-    $ps = $o['payment_status'] ?? 'pending';
+    $ps  = $o['payment_status'] ?? 'pending';
     $amt = (float)($o['total'] ?? 0);
 
     if ($ps === 'paid') {
         $paid_orders++;
         $paid_total += $amt;
-        if (!empty($o['paid_at']) && substr($o['paid_at'], 0, 10) === $today) {
-            $today_total += $amt;
-            $today_count++;
+        $paidAt = $o['paid_at'] ?? null;
+        if ($paidAt instanceof MongoDB\BSON\UTCDateTime) {
+            $ts = $paidAt->toDateTime()->getTimestamp();
+            if ($ts >= $todayStart && $ts < $todayEnd) {
+                $today_total += $amt;
+                $today_count++;
+            }
         }
     } elseif ($ps === 'failed') {
         $failed_orders++;
@@ -254,213 +261,51 @@ $page_title = 'M-Pesa Statements';
     <link rel="shortcut icon" href="images/logo.png" type="image/x-icon">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        .status-badge {
-            padding: 3px 10px;
-            border-radius: 12px;
-            font-size: 12px;
-            color: white;
-            font-weight: 600;
-            display: inline-block;
-            text-transform: capitalize;
-        }
+        .status-badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; color: white; font-weight: 600; display: inline-block; text-transform: capitalize; }
         .status-paid       { background-color: #28a745; }
         .status-awaiting   { background-color: #17a2b8; }
         .status-pending    { background-color: #6c757d; }
         .status-failed     { background-color: #dc3545; }
         .status-processing { background-color: #0d6efd; }
 
-        .method-badge {
-            padding: 2px 8px;
-            border-radius: 10px;
-            font-size: 10px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            display: inline-block;
-            margin-top: 4px;
-        }
+        .method-badge { padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; display: inline-block; margin-top: 4px; }
         .method-mpesa   { background: #d1f2eb; color: #0e6251; }
         .method-paybill { background: #fff3cd; color: #856404; }
 
-        .receipt-code {
-            font-family: 'SF Mono', 'Courier New', monospace;
-            background: #f0f0f0;
-            padding: 3px 8px;
-            border-radius: 4px;
-            font-size: 12px;
-            color: #333;
-            letter-spacing: 0.5px;
-        }
-        .receipt-code.empty {
-            background: #fafafa;
-            color: #aaa;
-            font-style: italic;
-            font-family: inherit;
-            letter-spacing: normal;
-        }
+        .receipt-code { font-family: 'SF Mono', 'Courier New', monospace; background: #f0f0f0; padding: 3px 8px; border-radius: 4px; font-size: 12px; color: #333; letter-spacing: 0.5px; }
+        .receipt-code.empty { background: #fafafa; color: #aaa; font-style: italic; font-family: inherit; letter-spacing: normal; }
 
-        .table-toolbar {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-            padding: 14px;
-            background: #fafafa;
-            border-bottom: 1px solid #eee;
-        }
-        .search-box {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            background: #fff;
-            padding: 6px 14px;
-            border-radius: 8px;
-            border: 1px solid #ddd;
-            transition: all 0.3s ease;
-            flex: 1;
-            min-width: 240px;
-            max-width: 420px;
-        }
-        .search-box:focus-within {
-            border-color: #05573c;
-            box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.1);
-        }
+        .table-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; background: #fafafa; border-bottom: 1px solid #eee; }
+        .search-box { display: flex; align-items: center; gap: 10px; background: #fff; padding: 6px 14px; border-radius: 8px; border: 1px solid #ddd; transition: all 0.3s ease; flex: 1; min-width: 240px; max-width: 420px; }
+        .search-box:focus-within { border-color: #05573c; box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.1); }
         .search-box i { color: #888; font-size: 14px; }
-        .search-box input {
-            border: none;
-            background: transparent;
-            padding: 8px 0;
-            outline: none;
-            color: #333;
-            width: 100%;
-            font-size: 14px;
-        }
+        .search-box input { border: none; background: transparent; padding: 8px 0; outline: none; color: #333; width: 100%; font-size: 14px; }
         .search-box input::placeholder { color: #aaa; }
-        .clear-search-btn {
-            background: none;
-            border: none;
-            color: #aaa;
-            cursor: pointer;
-            padding: 4px;
-            border-radius: 4px;
-            transition: all 0.3s ease;
-        }
+        .clear-search-btn { background: none; border: none; color: #aaa; cursor: pointer; padding: 4px; border-radius: 4px; transition: all 0.3s ease; }
         .clear-search-btn:hover { background: rgba(0,0,0,0.05); color: #333; }
 
-        .filter-controls {
-            display: flex;
-            gap: 10px;
-            align-items: center;
-            flex-wrap: wrap;
-        }
-        .filter-controls select,
-        .filter-controls input[type="date"] {
-            padding: 8px 12px;
-            border-radius: 6px;
-            border: 1px solid #ddd;
-            background: #fff;
-            color: #333;
-            font-size: 13px;
-            cursor: pointer;
-            transition: border-color 0.3s ease;
-            font-family: inherit;
-        }
-        .filter-controls select:focus,
-        .filter-controls input[type="date"]:focus {
-            outline: none;
-            border-color: #05573c;
-            box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.1);
-        }
+        .filter-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .filter-controls select, .filter-controls input[type="date"] { padding: 8px 12px; border-radius: 6px; border: 1px solid #ddd; background: #fff; color: #333; font-size: 13px; cursor: pointer; transition: border-color 0.3s ease; font-family: inherit; }
+        .filter-controls select:focus, .filter-controls input[type="date"]:focus { outline: none; border-color: #05573c; box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.1); }
 
-        .category-chips {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-            padding: 14px;
-            background: #fff;
-            border-bottom: 1px solid #eee;
-        }
-        .category-chip {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 14px;
-            border-radius: 20px;
-            background: #f0f0f0;
-            color: #333;
-            font-size: 13px;
-            font-weight: 500;
-            cursor: pointer;
-            border: 2px solid transparent;
-            transition: all 0.2s ease;
-            user-select: none;
-        }
+        .category-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px; background: #fff; border-bottom: 1px solid #eee; }
+        .category-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 20px; background: #f0f0f0; color: #333; font-size: 13px; font-weight: 500; cursor: pointer; border: 2px solid transparent; transition: all 0.2s ease; user-select: none; }
         .category-chip:hover { background: #e8f5f0; color: #05573c; }
         .category-chip.active { background: #05573c; color: #fff; border-color: #05573c; }
-        .category-chip .chip-count {
-            background: rgba(0,0,0,0.1);
-            padding: 1px 8px;
-            border-radius: 10px;
-            font-size: 11px;
-            font-weight: 700;
-            min-width: 22px;
-            text-align: center;
-        }
-        .category-chip.active .chip-count {
-            background: rgba(255,255,255,0.25);
-            color: #fff;
-        }
+        .category-chip .chip-count { background: rgba(0,0,0,0.1); padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; min-width: 22px; text-align: center; }
+        .category-chip.active .chip-count { background: rgba(255,255,255,0.25); color: #fff; }
 
-        .stats-row {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-            gap: 12px;
-            padding: 14px;
-            background: #fff;
-            border-bottom: 1px solid #eee;
-        }
-        .stat-card {
-            background: #f8f9fa;
-            padding: 12px 16px;
-            border-radius: 8px;
-            border-left: 4px solid #05573c;
-        }
-        .stat-card .stat-label {
-            font-size: 11px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: #888;
-            margin-bottom: 4px;
-        }
-        .stat-card .stat-value {
-            font-size: 22px;
-            font-weight: 700;
-            color: #333;
-            line-height: 1.2;
-        }
-        .stat-card .stat-sub {
-            font-size: 12px;
-            color: #888;
-            margin-top: 2px;
-        }
+        .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding: 14px; background: #fff; border-bottom: 1px solid #eee; }
+        .stat-card { background: #f8f9fa; padding: 12px 16px; border-radius: 8px; border-left: 4px solid #05573c; }
+        .stat-card .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #888; margin-bottom: 4px; }
+        .stat-card .stat-value { font-size: 22px; font-weight: 700; color: #333; line-height: 1.2; }
+        .stat-card .stat-sub { font-size: 12px; color: #888; margin-top: 2px; }
         .stat-card.warning { border-left-color: #fd7e14; }
         .stat-card.danger  { border-left-color: #dc3545; }
         .stat-card.info    { border-left-color: #17a2b8; }
         .stat-card.success { border-left-color: #28a745; }
 
-        .results-info {
-            padding: 10px 14px;
-            background: #fafafa;
-            border-bottom: 1px solid #eee;
-            font-size: 13px;
-            color: #666;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
+        .results-info { padding: 10px 14px; background: #fafafa; border-bottom: 1px solid #eee; font-size: 13px; color: #666; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
         .results-info strong { color: #05573c; }
 
         .admin-table th { font-size: 12px; }
@@ -469,30 +314,12 @@ $page_title = 'M-Pesa Statements';
         .phone-cell { font-family: 'SF Mono', 'Courier New', monospace; font-size: 12px; }
         .date-cell { font-size: 12px; color: #666; white-space: nowrap; }
 
-        .order-link {
-            color: #05573c;
-            font-weight: 600;
-            text-decoration: none;
-        }
+        .order-link { color: #05573c; font-weight: 600; text-decoration: none; }
         .order-link:hover { text-decoration: underline; }
 
-        .action-buttons {
-            display: flex;
-            gap: 4px;
-            flex-wrap: wrap;
-        }
+        .action-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
         .action-buttons form { display: inline; }
-        .btn-sm {
-            background: #f0f0f0;
-            color: #333;
-            border: none;
-            padding: 5px 9px;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 11px;
-            transition: all 0.2s;
-            font-family: inherit;
-        }
+        .btn-sm { background: #f0f0f0; color: #333; border: none; padding: 5px 9px; border-radius: 4px; cursor: pointer; font-size: 11px; transition: all 0.2s; font-family: inherit; }
         .btn-sm:hover { background: #e0e0e0; }
         .btn-sm.success { background: #28a745; color: #fff; }
         .btn-sm.success:hover { background: #218838; }
@@ -501,44 +328,18 @@ $page_title = 'M-Pesa Statements';
         .btn-sm.info    { background: #17a2b8; color: #fff; }
         .btn-sm.info:hover    { background: #138496; }
 
-        .no-results-message {
-            display: none;
-            text-align: center;
-            padding: 60px 20px;
-            color: #888;
-        }
-        .no-results-message i {
-            font-size: 48px;
-            display: block;
-            margin-bottom: 15px;
-            opacity: 0.3;
-        }
+        .no-results-message { display: none; text-align: center; padding: 60px 20px; color: #888; }
+        .no-results-message i { font-size: 48px; display: block; margin-bottom: 15px; opacity: 0.3; }
         .no-results-message h3 { margin: 0 0 8px; color: #555; }
 
-        .export-btn {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 16px;
-            background: #05573c;
-            color: #fff;
-            border-radius: 6px;
-            text-decoration: none;
-            font-weight: 600;
-            font-size: 13px;
-            transition: all 0.2s;
-            border: none;
-            cursor: pointer;
-            font-family: inherit;
-        }
+        .export-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: #05573c; color: #fff; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 13px; transition: all 0.2s; border: none; cursor: pointer; font-family: inherit; }
         .export-btn:hover { background: #03402c; }
 
         @media (max-width: 768px) {
             .table-toolbar { flex-direction: column; align-items: stretch; }
             .search-box { max-width: 100%; }
             .filter-controls { width: 100%; }
-            .filter-controls select,
-            .filter-controls input[type="date"] { flex: 1; min-width: 0; }
+            .filter-controls select, .filter-controls input[type="date"] { flex: 1; min-width: 0; }
         }
     </style>
 </head>
@@ -565,8 +366,6 @@ $page_title = 'M-Pesa Statements';
             <?php endif; ?>
 
             <div class="admin-card" style="padding:0; overflow:hidden;">
-
-                <!-- TOOLBAR -->
                 <div class="table-toolbar">
                     <div class="search-box">
                         <i class="fas fa-search"></i>
@@ -595,7 +394,6 @@ $page_title = 'M-Pesa Statements';
                     </div>
                 </div>
 
-                <!-- STATUS CHIPS -->
                 <div class="category-chips">
                     <div class="category-chip active" data-status="" onclick="setStatusFilter(this, '')">
                         <i class="fas fa-th"></i> All
@@ -615,7 +413,6 @@ $page_title = 'M-Pesa Statements';
                     </div>
                 </div>
 
-                <!-- STATS -->
                 <div class="stats-row">
                     <div class="stat-card success">
                         <div class="stat-label">Total Collected</div>
@@ -639,7 +436,6 @@ $page_title = 'M-Pesa Statements';
                     </div>
                 </div>
 
-                <!-- RESULTS INFO -->
                 <div class="results-info">
                     <span id="resultsCount">
                         Showing <strong><?php echo $total_orders; ?></strong> of <strong><?php echo $total_orders; ?></strong> transactions
@@ -647,7 +443,6 @@ $page_title = 'M-Pesa Statements';
                     <span id="activeFilterLabel" style="color:#05573c; font-weight:600;"></span>
                 </div>
 
-                <!-- TABLE -->
                 <div class="card-body" style="padding:0;">
                     <?php if (count($orders) > 0): ?>
                         <div style="overflow-x:auto;">
@@ -673,10 +468,10 @@ $page_title = 'M-Pesa Statements';
                                             $statusCls = 'status-' . str_replace('_', '-', strtolower($ps));
                                             if ($ps === 'awaiting_payment') $statusCls = 'status-awaiting';
 
-                                            $receipt   = $o['mpesa_receipt'] ?: ($o['payment_reference'] ?: '');
+                                            $receipt   = $o['mpesa_receipt'] ?? ($o['payment_reference'] ?? '');
                                             $hasRec    = !empty($receipt);
 
-                                            $dateForFilter = $o['created_at'] ?? '';
+                                            $dateForFilter = mpesaFormatDateShort($o['created_at'] ?? null);
                                             $searchText = strtolower(
                                                 ($o['order_number'] ?? '') . ' ' .
                                                 ($o['mpesa_phone'] ?? '') . ' ' .
@@ -686,17 +481,19 @@ $page_title = 'M-Pesa Statements';
                                                 ($o['customer_name'] ?? '') . ' ' .
                                                 ($o['customer_email'] ?? '')
                                             );
+
+                                            $oid = htmlspecialchars($o['id'], ENT_QUOTES);
                                         ?>
                                         <tr data-status="<?php echo htmlspecialchars($ps); ?>"
                                             data-method="<?php echo htmlspecialchars($pm); ?>"
-                                            data-date="<?php echo htmlspecialchars(substr($dateForFilter, 0, 10)); ?>"
+                                            data-date="<?php echo htmlspecialchars($dateForFilter); ?>"
                                             data-search="<?php echo htmlspecialchars($searchText); ?>">
                                             <td>
-                                                <a href="orders.php?view=<?php echo (int)$o['id']; ?>"
+                                                <a href="orders.php?view=<?php echo urlencode($oid); ?>"
                                                    target="_blank"
                                                    rel="noopener"
                                                    class="order-link">
-                                                    <?php echo htmlspecialchars($o['order_number']); ?>
+                                                    <?php echo htmlspecialchars($o['order_number'] ?? ''); ?>
                                                 </a>
                                                 <?php if ($pm === 'paybill'): ?>
                                                     <br><span class="method-badge method-paybill">Paybill</span>
@@ -742,9 +539,9 @@ $page_title = 'M-Pesa Statements';
                                                 </span>
                                             </td>
                                             <td class="date-cell">
-                                                <?php echo htmlspecialchars(date('d M Y, H:i', strtotime($o['created_at']))); ?>
+                                                <?php echo mpesaFormatDate($o['created_at'] ?? null); ?>
                                                 <?php if (!empty($o['paid_at'])): ?>
-                                                    <br><small style="color:#28a745;">Paid: <?php echo htmlspecialchars(date('d M Y, H:i', strtotime($o['paid_at']))); ?></small>
+                                                    <br><small style="color:#28a745;">Paid: <?php echo mpesaFormatDate($o['paid_at']); ?></small>
                                                 <?php endif; ?>
                                             </td>
                                             <td>
@@ -752,40 +549,37 @@ $page_title = 'M-Pesa Statements';
                                                     <?php if ($ps === 'paid'): ?>
                                                         <button class="btn-sm info"
                                                                 title="View order in admin"
-                                                                onclick="window.open('orders.php?view=<?php echo (int)$o['id']; ?>','_blank')">
+                                                                onclick="window.open('orders.php?view=<?php echo urlencode($oid); ?>','_blank')">
                                                             <i class="fas fa-eye"></i>
                                                         </button>
                                                     <?php elseif ($ps === 'failed' && $pm === 'mpesa'): ?>
-                                                        <!-- Retry STK only for M-Pesa -->
                                                         <form method="POST" onsubmit="return confirm('Re-send M-Pesa STK push to this customer?')">
                                                             <input type="hidden" name="action" value="retry_stk">
-                                                            <input type="hidden" name="id" value="<?php echo (int)$o['id']; ?>">
+                                                            <input type="hidden" name="id" value="<?php echo $oid; ?>">
                                                             <button type="submit" class="btn-sm info" title="Retry STK">
                                                                 <i class="fas fa-redo"></i> Retry
                                                             </button>
                                                         </form>
                                                         <button class="btn-sm success"
-                                                                onclick="promptMarkPaid(<?php echo (int)$o['id']; ?>, '<?php echo htmlspecialchars(addslashes($o['order_number'])); ?>')"
+                                                                onclick="promptMarkPaid('<?php echo $oid; ?>', '<?php echo htmlspecialchars(addslashes($o['order_number'] ?? '')); ?>')"
                                                                 title="Mark as paid">
                                                             <i class="fas fa-check"></i>
                                                         </button>
                                                     <?php elseif ($ps === 'failed' && $pm === 'paybill'): ?>
-                                                        <!-- Paybill failed — only manual mark paid -->
                                                         <button class="btn-sm success"
-                                                                onclick="promptMarkPaid(<?php echo (int)$o['id']; ?>, '<?php echo htmlspecialchars(addslashes($o['order_number'])); ?>')"
+                                                                onclick="promptMarkPaid('<?php echo $oid; ?>', '<?php echo htmlspecialchars(addslashes($o['order_number'] ?? '')); ?>')"
                                                                 title="Mark as paid">
                                                             <i class="fas fa-check"></i> Paid
                                                         </button>
                                                     <?php else: ?>
-                                                        <!-- Awaiting payment: mark paid or mark failed -->
                                                         <button class="btn-sm success"
-                                                                onclick="promptMarkPaid(<?php echo (int)$o['id']; ?>, '<?php echo htmlspecialchars(addslashes($o['order_number'])); ?>')"
+                                                                onclick="promptMarkPaid('<?php echo $oid; ?>', '<?php echo htmlspecialchars(addslashes($o['order_number'] ?? '')); ?>')"
                                                                 title="Mark as paid">
                                                             <i class="fas fa-check"></i> Paid
                                                         </button>
                                                         <form method="POST" onsubmit="return confirm('Mark this order as failed?')" style="display:inline;">
                                                             <input type="hidden" name="action" value="mark_failed">
-                                                            <input type="hidden" name="id" value="<?php echo (int)$o['id']; ?>">
+                                                            <input type="hidden" name="id" value="<?php echo $oid; ?>">
                                                             <button type="submit" class="btn-sm danger" title="Mark as failed">
                                                                 <i class="fas fa-times"></i>
                                                             </button>
@@ -815,7 +609,6 @@ $page_title = 'M-Pesa Statements';
         </main>
     </div>
 
-    <!-- MARK AS PAID MODAL -->
     <div id="markPaidModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:9999; justify-content:center; align-items:center;">
         <div class="modal-content" style="max-width:440px; background:#fff; border-radius:12px; padding:26px; position:relative;">
             <span onclick="closeMarkPaidModal()" style="position:absolute; top:14px; right:16px; font-size:22px; cursor:pointer; color:#888;">&times;</span>
