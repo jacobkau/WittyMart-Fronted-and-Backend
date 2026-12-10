@@ -1,105 +1,103 @@
 <?php
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-// ============================================
-// ACTIONS
-// ============================================
+$subsColl = $db->selectCollection('newsletter_subscribers');
+
+function nlFormatDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('d M Y, H:i');
+    if ($ts) { $t = strtotime((string)$ts); return $t ? date('d M Y, H:i', $t) : '—'; }
+    return '—';
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     $action = $_POST['action'];
-    $id     = intval($_POST['id'] ?? 0);
+    $id     = trim($_POST['id'] ?? '');
 
     try {
         if ($action === 'delete' && $id) {
-            $pdo->prepare("DELETE FROM newsletter_subscribers WHERE id = ?")->execute([$id]);
+            $subsColl->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
             $message = 'Subscriber deleted.';
             $messageType = 'success';
         } elseif ($action === 'toggle_status' && $id) {
-            $pdo->prepare("
-                UPDATE newsletter_subscribers
-                SET status = CASE
-                    WHEN status = 'active' THEN 'inactive'
-                    ELSE 'active'
-                END
-                WHERE id = ?
-            ")->execute([$id]);
-            $message = 'Status updated.';
-            $messageType = 'success';
+            $sub = $subsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($id)], ['projection' => ['status' => 1]]);
+            if ($sub) {
+                $newStatus = ($sub['status'] ?? 'inactive') === 'active' ? 'inactive' : 'active';
+                $subsColl->updateOne(
+                    ['_id' => $sub['_id']],
+                    ['$set' => ['status' => $newStatus, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+                );
+                $message = 'Status updated.';
+                $messageType = 'success';
+            }
         } elseif ($action === 'delete_inactive') {
-            $stmt = $pdo->exec("DELETE FROM newsletter_subscribers WHERE status <> 'active'");
-            $message = "Deleted {$stmt} inactive subscriber(s).";
+            $res = $subsColl->deleteMany(['status' => ['$ne' => 'active']]);
+            $message = "Deleted {$res->getDeletedCount()} inactive subscriber(s).";
             $messageType = 'success';
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Newsletter action error: ' . $e->getMessage());
         $message = 'Database error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// ============================================
-// EXPORT CSV
-// ============================================
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     try {
-        $rows = $pdo->query("
-            SELECT email, status, source, ip_address, subscribed_at, created_at
-            FROM newsletter_subscribers
-            ORDER BY created_at DESC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+        $cursor = $subsColl->find([], ['sort' => ['created_at' => -1]]);
 
         header('Content-Type: text/csv');
         header('Content-Disposition: attachment; filename="newsletter_subscribers_' . date('Ymd_His') . '.csv"');
         $out = fopen('php://output', 'w');
         fputcsv($out, ['Email', 'Status', 'Source', 'IP', 'Subscribed At', 'Created At']);
-        foreach ($rows as $r) {
+
+        foreach ($cursor as $r) {
             fputcsv($out, [
-                $r['email'], $r['status'], $r['source'] ?? '',
-                $r['ip_address'] ?? '', $r['subscribed_at'] ?? '', $r['created_at']
+                $r['email'] ?? '',
+                $r['status'] ?? '',
+                $r['source'] ?? '',
+                $r['ip_address'] ?? '',
+                nlFormatDate($r['subscribed_at'] ?? null),
+                nlFormatDate($r['created_at'] ?? null),
             ]);
         }
         fclose($out);
         exit;
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Newsletter CSV export error: ' . $e->getMessage());
     }
 }
 
-// ============================================
-// FETCH SUBSCRIBERS
-// ============================================
 $subscribers = [];
 try {
-    $subscribers = $pdo->query("
-        SELECT *
-        FROM newsletter_subscribers
-        ORDER BY created_at DESC
-    ")->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $e) {
+    $cursor = $subsColl->find([], ['sort' => ['created_at' => -1]]);
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $subscribers[] = $arr;
+    }
+} catch (Exception $e) {
     error_log('Newsletter fetch error: ' . $e->getMessage());
 }
 
-$total       = count($subscribers);
-$activeCount = 0;
+$total         = count($subscribers);
+$activeCount   = 0;
 $inactiveCount = 0;
-$todayCount  = 0;
-$today       = date('Y-m-d');
+$todayCount    = 0;
+$todayStart    = strtotime('today');
+$todayEnd      = strtotime('tomorrow');
 
 foreach ($subscribers as $s) {
     if (($s['status'] ?? 'active') === 'active') $activeCount++;
     else                                          $inactiveCount++;
 
-    if (!empty($s['created_at']) && substr($s['created_at'], 0, 10) === $today) {
-        $todayCount++;
+    $created = $s['created_at'] ?? null;
+    if ($created instanceof MongoDB\BSON\UTCDateTime) {
+        $ts = $created->toDateTime()->getTimestamp();
+        if ($ts >= $todayStart && $ts < $todayEnd) $todayCount++;
     }
 }
 
@@ -115,89 +113,35 @@ $page_title = 'Newsletter Subscribers';
     <link rel="shortcut icon" href="images/logo.png" type="image/x-icon">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        .status-badge {
-            padding: 3px 10px;
-            border-radius: 12px;
-            font-size: 12px;
-            font-weight: 600;
-            color: #fff;
-            text-transform: capitalize;
-        }
+        .status-badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; color: #fff; text-transform: capitalize; }
         .status-active   { background: #28a745; }
         .status-inactive { background: #6c757d; }
 
-        .table-toolbar {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-            padding: 14px;
-            background: #fafafa;
-            border-bottom: 1px solid #eee;
-        }
-        .search-box {
-            display: flex; align-items: center; gap: 10px;
-            background: #fff; padding: 6px 14px;
-            border-radius: 8px; border: 1px solid #ddd;
-            flex: 1; min-width: 240px; max-width: 420px;
-        }
-        .search-box input {
-            border: none; background: transparent; padding: 8px 0;
-            outline: none; width: 100%; font-size: 14px;
-        }
+        .table-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; background: #fafafa; border-bottom: 1px solid #eee; }
+        .search-box { display: flex; align-items: center; gap: 10px; background: #fff; padding: 6px 14px; border-radius: 8px; border: 1px solid #ddd; flex: 1; min-width: 240px; max-width: 420px; }
+        .search-box input { border: none; background: transparent; padding: 8px 0; outline: none; width: 100%; font-size: 14px; }
         .filter-controls { display: flex; gap: 10px; flex-wrap: wrap; }
-        .filter-controls select {
-            padding: 8px 12px; border-radius: 6px; border: 1px solid #ddd;
-            background: #fff; font-size: 13px; cursor: pointer;
-        }
+        .filter-controls select { padding: 8px 12px; border-radius: 6px; border: 1px solid #ddd; background: #fff; font-size: 13px; cursor: pointer; }
 
-        .stats-row {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-            gap: 12px;
-            padding: 14px;
-            background: #fff;
-            border-bottom: 1px solid #eee;
-        }
-        .stat-card {
-            background: #f8f9fa; padding: 12px 16px;
-            border-radius: 8px; border-left: 4px solid #05573c;
-        }
-        .stat-card .stat-label {
-            font-size: 11px; text-transform: uppercase;
-            letter-spacing: .5px; color: #888; margin-bottom: 4px;
-        }
+        .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding: 14px; background: #fff; border-bottom: 1px solid #eee; }
+        .stat-card { background: #f8f9fa; padding: 12px 16px; border-radius: 8px; border-left: 4px solid #05573c; }
+        .stat-card .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #888; margin-bottom: 4px; }
         .stat-card .stat-value { font-size: 22px; font-weight: 700; color: #333; }
         .stat-card.success { border-left-color: #28a745; }
         .stat-card.info    { border-left-color: #17a2b8; }
         .stat-card.muted   { border-left-color: #6c757d; }
 
-        .results-info {
-            padding: 10px 14px;
-            background: #fafafa;
-            border-bottom: 1px solid #eee;
-            font-size: 13px; color: #666;
-        }
+        .results-info { padding: 10px 14px; background: #fafafa; border-bottom: 1px solid #eee; font-size: 13px; color: #666; }
         .results-info strong { color: #05573c; }
 
-        .btn-sm {
-            background: #f0f0f0; color: #333;
-            border: none; padding: 5px 9px;
-            border-radius: 4px; cursor: pointer; font-size: 11px;
-        }
+        .btn-sm { background: #f0f0f0; color: #333; border: none; padding: 5px 9px; border-radius: 4px; cursor: pointer; font-size: 11px; }
         .btn-sm:hover { background: #e0e0e0; }
         .btn-sm.danger { background: #dc3545; color: #fff; }
         .btn-sm.danger:hover { background: #c82333; }
         .btn-sm.info   { background: #17a2b8; color: #fff; }
         .btn-sm.info:hover { background: #138496; }
 
-        .export-btn {
-            display: inline-flex; align-items: center; gap: 8px;
-            padding: 8px 16px; background: #05573c; color: #fff;
-            border-radius: 6px; text-decoration: none;
-            font-weight: 600; font-size: 13px;
-        }
+        .export-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: #05573c; color: #fff; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 13px; }
         .export-btn:hover { background: #03402c; }
 
         .email-cell { font-family: 'SF Mono', 'Courier New', monospace; font-size: 12.5px; }
@@ -278,7 +222,6 @@ $page_title = 'Newsletter Subscribers';
                             <table class="admin-table" id="subsTable">
                                 <thead>
                                     <tr>
-                                        <th>#</th>
                                         <th>Email</th>
                                         <th>Status</th>
                                         <th>Source</th>
@@ -289,9 +232,8 @@ $page_title = 'Newsletter Subscribers';
                                 <tbody>
                                     <?php foreach ($subscribers as $s): ?>
                                         <tr data-status="<?php echo htmlspecialchars($s['status'] ?? 'active'); ?>"
-                                            data-email="<?php echo htmlspecialchars(strtolower($s['email'])); ?>">
-                                            <td><?php echo (int)$s['id']; ?></td>
-                                            <td class="email-cell"><?php echo htmlspecialchars($s['email']); ?></td>
+                                            data-email="<?php echo htmlspecialchars(strtolower($s['email'] ?? '')); ?>">
+                                            <td class="email-cell"><?php echo htmlspecialchars($s['email'] ?? ''); ?></td>
                                             <td>
                                                 <span class="status-badge status-<?php echo htmlspecialchars($s['status'] ?? 'active'); ?>">
                                                     <?php echo htmlspecialchars($s['status'] ?? 'active'); ?>
@@ -299,26 +241,23 @@ $page_title = 'Newsletter Subscribers';
                                             </td>
                                             <td><?php echo htmlspecialchars($s['source'] ?? '—'); ?></td>
                                             <td class="date-cell">
-                                                <?php
-                                                    $when = $s['subscribed_at'] ?? $s['created_at'] ?? '';
-                                                    echo $when ? htmlspecialchars(date('d M Y, H:i', strtotime($when))) : '—';
-                                                ?>
+                                                <?php echo nlFormatDate($s['subscribed_at'] ?? $s['created_at'] ?? null); ?>
                                             </td>
                                             <td>
                                                 <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                                                    <a href="mailto:<?php echo htmlspecialchars($s['email']); ?>" class="btn-sm info" title="Email this subscriber">
+                                                    <a href="mailto:<?php echo htmlspecialchars($s['email'] ?? ''); ?>" class="btn-sm info" title="Email this subscriber">
                                                         <i class="fas fa-paper-plane"></i>
                                                     </a>
                                                     <form method="POST" style="display:inline;">
                                                         <input type="hidden" name="action" value="toggle_status">
-                                                        <input type="hidden" name="id" value="<?php echo (int)$s['id']; ?>">
+                                                        <input type="hidden" name="id" value="<?php echo htmlspecialchars($s['id']); ?>">
                                                         <button type="submit" class="btn-sm" title="Toggle status">
                                                             <i class="fas fa-toggle-on"></i>
                                                         </button>
                                                     </form>
                                                     <form method="POST" style="display:inline;" onsubmit="return confirm('Delete this subscriber?');">
                                                         <input type="hidden" name="action" value="delete">
-                                                        <input type="hidden" name="id" value="<?php echo (int)$s['id']; ?>">
+                                                        <input type="hidden" name="id" value="<?php echo htmlspecialchars($s['id']); ?>">
                                                         <button type="submit" class="btn-sm danger" title="Delete">
                                                             <i class="fas fa-trash"></i>
                                                         </button>
