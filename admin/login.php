@@ -1,6 +1,5 @@
 <?php
-// Force absolute path to root config.php ONLY (bypass admin/includes/config.php)
-require_once __DIR__ . '/../includes/config.php';
+require_once 'includes/config.php';
 
 if (isLoggedIn()) {
     redirect('dashboard.php');
