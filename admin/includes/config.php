@@ -222,17 +222,17 @@ function hasRole($role) {
 function requireLogin() {
     if (!isLoggedIn()) {
         $_SESSION['redirect_after_login'] = $_SERVER['REQUEST_URI'] ?? null;
-        redirect('login.php');
+        redirect('../login.php');
     }
 }
 
 function requireAdmin() {
     if (!isLoggedIn()) {
         $_SESSION['redirect_after_login'] = $_SERVER['REQUEST_URI'] ?? null;
-        redirect('login.php');
+        redirect('../login.php');
     }
     if (!isAdmin()) {
-        redirect('welcome.php');
+        redirect('../welcome.php');
     }
 }
 
@@ -261,7 +261,6 @@ function logout() {
     session_destroy();
 }
 
-// Aliases kept for backwards compatibility
 function logoutUser() {
     logout();
 }
@@ -272,7 +271,7 @@ function redirectAfterLogin() {
         unset($_SESSION['redirect_after_login']);
         redirect($redirect);
     }
-    redirect('welcome.php');
+    redirect('../welcome.php');
 }
 
 function getCurrentUser() {
@@ -590,9 +589,6 @@ function getProductImage($image = null, $image_url = null) {
     return UPLOAD_URL . 'no-image.png';
 }
 
-// ============================================
-// MONGO PRICE HELPER
-// ============================================
 function mongoPrice($v) {
     if ($v instanceof MongoDB\BSON\Decimal128) return (float)$v->__toString();
     return (float)($v ?? 0);
@@ -1196,7 +1192,6 @@ class Database {
     }
 
     public function getPDO() {
-        // Legacy alias — returns the MongoDB database object
         return $this->db;
     }
 }
