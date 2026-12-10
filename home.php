@@ -1,28 +1,18 @@
 <?php
-// ============================================
-// OUTPUT BUFFERING 
-// ============================================
 ob_start();
 
-// ============================================
-// ERROR HANDLING FOR PRODUCTION
-// ============================================
 error_reporting(E_ALL);
 ini_set('display_errors', 0);
 ini_set('display_startup_errors', 0);
 ini_set('log_errors', 1);
 
-// Include config for database connection and functions
 require_once 'includes/config.php';
 
-// Initialize variables
 $message = '';
 $messageType = '';
 $isLoggedIn = isset($_SESSION['user_id']);
 
-// If user is already logged in, redirect to home
 if ($isLoggedIn) {
-    // Discard any buffered output before redirect
     if (ob_get_length()) {
         ob_end_clean();
     }
@@ -34,12 +24,10 @@ if ($isLoggedIn) {
 // HANDLE AJAX REQUESTS
 // ============================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
-    // Discard anything PHP buffered (warnings, notices, BOMs, whitespace)
     if (ob_get_length()) {
         ob_clean();
     }
     
-    // Send JSON headers
     header('Content-Type: application/json; charset=utf-8');
     header('X-Content-Type-Options: nosniff');
     
@@ -47,14 +35,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
     $response = ['success' => false, 'message' => 'Invalid action'];
     
     try {
-        // Check if PDO is available
-        if (!isset($pdo)) {
+        if (!isset($db)) {
             throw new Exception('Database connection not available');
         }
         
         switch ($action) {
             case 'register':
-                // Get and sanitize input
                 $username = sanitize($_POST['username'] ?? '');
                 $name     = sanitize($_POST['name'] ?? '');
                 $phone    = sanitize($_POST['phone'] ?? '');
@@ -62,64 +48,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                 $password        = $_POST['password'] ?? '';
                 $confirmPassword = $_POST['confirmPassword'] ?? '';
                 
-                // Validate input
                 if (empty($username) || empty($name) || empty($phone) || empty($email) || empty($password)) {
                     $response = ['success' => false, 'message' => 'All fields are required'];
                     break;
                 }
                 
-                // Validate email
                 if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                     $response = ['success' => false, 'message' => 'Invalid email address'];
                     break;
                 }
                 
-                // Check if passwords match
                 if ($password !== $confirmPassword) {
                     $response = ['success' => false, 'message' => 'Passwords do not match'];
                     break;
                 }
                 
-                // Check password strength (minimum 6 characters)
                 if (strlen($password) < 6) {
                     $response = ['success' => false, 'message' => 'Password must be at least 6 characters'];
                     break;
                 }
                 
+                $usersCollection = $db->selectCollection('users');
+
                 // Check if email already exists
-                $stmt = $pdo->prepare("SELECT id FROM users WHERE email = ?");
-                $stmt->execute([$email]);
-                if ($stmt->fetch()) {
+                $existingEmail = $usersCollection->findOne(['email' => $email]);
+                if ($existingEmail) {
                     $response = ['success' => false, 'message' => 'Email already registered. Please login.'];
                     break;
                 }
                 
                 // Check if username already exists
-                $stmt = $pdo->prepare("SELECT id FROM users WHERE username = ?");
-                $stmt->execute([$username]);
-                if ($stmt->fetch()) {
+                $existingUsername = $usersCollection->findOne(['username' => $username]);
+                if ($existingUsername) {
                     $response = ['success' => false, 'message' => 'Username already taken. Please choose another.'];
                     break;
                 }
                 
-                // Hash password
                 $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
                 
-                // Insert user into database
-                $stmt = $pdo->prepare("
-                    INSERT INTO users (username, name, phone, email, password, role, status) 
-                    VALUES (?, ?, ?, ?, ?, 'user', 'active')
-                ");
+                // Insert user into MongoDB
+                $insertResult = $usersCollection->insertOne([
+                    'username'   => $username,
+                    'name'       => $name,
+                    'phone'      => $phone,
+                    'email'      => $email,
+                    'password'   => $hashedPassword,
+                    'role'       => 'user',
+                    'status'     => 'active',
+                    'created_at' => new MongoDB\BSON\UTCDateTime()
+                ]);
                 
-                if ($stmt->execute([$username, $name, $phone, $email, $hashedPassword])) {
-                    $userId = $pdo->lastInsertId();
+                if ($insertResult->getInsertedCount() > 0) {
+                    $userId = (string)$insertResult->getInsertedId();
 
-                    // [PATCH:register_home] Log the registration
                     if (function_exists('logActivity')) {
                         logActivity('register', "New user registered: {$email} (username: {$username})", $userId, $name);
                     }
 
-                    // Log the user in immediately after registration
                     $_SESSION['user_id']    = $userId;
                     $_SESSION['user_name']  = $name;
                     $_SESSION['user_email'] = $email;
@@ -145,47 +130,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
                     break;
                 }
                 
-                // Get user from database
-                $stmt = $pdo->prepare("SELECT * FROM users WHERE email = ?");
-                $stmt->execute([$email]);
-                $user = $stmt->fetch();
+                $usersCollection = $db->selectCollection('users');
+                $user = $usersCollection->findOne(['email' => $email]);
                 
                 if ($user) {
-                    // Check if account is active
                     if (isset($user['status']) && $user['status'] === 'inactive') {
                         $response = ['success' => false, 'message' => 'Your account has been deactivated. Please contact support.'];
                         break;
                     }
                     
-                    // Verify password
                     if (password_verify($password, $user['password'])) {
-                        // Set session variables
-                        $_SESSION['user_id']    = $user['id'];
+                        $userId = (string)$user['_id'];
+                        
+                        $_SESSION['user_id']    = $userId;
                         $_SESSION['user_name']  = $user['name'];
                         $_SESSION['user_email'] = $user['email'];
                         $_SESSION['user_phone'] = $user['phone'] ?? '';
                         $_SESSION['user_role']  = $user['role'] ?? 'user';
-                        $_SESSION['is_admin']   = ($user['role'] === 'admin');
+                        $_SESSION['is_admin']   = (($user['role'] ?? '') === 'admin');
 
-                        // [PATCH:login_home] Log the successful login
+                        // Update last login time
+                        $usersCollection->updateOne(
+                            ['_id' => $user['_id']],
+                            ['$set' => ['last_login' => new MongoDB\BSON\UTCDateTime()]]
+                        );
+
                         if (function_exists('logActivity')) {
-                            logActivity('login', 'User logged in successfully', $user['id'], $user['name']);
+                            logActivity('login', 'User logged in successfully', $userId, $user['name']);
                         }
                         
                         $response = [
                             'success'  => true,
                             'message'  => 'Login successful! Welcome back ' . $user['name'] . '!',
-                            'redirect' => ($user['role'] === 'admin') ? 'admin/dashboard.php' : 'welcome.php'
+                            'redirect' => (($user['role'] ?? '') === 'admin') ? 'admin/dashboard.php' : 'welcome.php'
                         ];
                     } else {
-                        // [PATCH:failed_login_home] Log the failed attempt
                         if (function_exists('logActivity')) {
                             logActivity('failed_login', "Failed login attempt for email: {$email}");
                         }
                         $response = ['success' => false, 'message' => 'Invalid email or password'];
                     }
                 } else {
-                    // [PATCH:failed_login_home] Log the failed attempt (email not found)
                     if (function_exists('logActivity')) {
                         logActivity('failed_login', "Failed login attempt for email: {$email}");
                     }
@@ -196,16 +181,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
             default:
                 $response = ['success' => false, 'message' => 'Invalid action'];
         }
-    } catch (PDOException $e) {
-        error_log('Auth PDO error: ' . $e->getMessage());
-        $response = ['success' => false, 'message' => 'Database error. Please try again.'];
-    } catch (Throwable $e) {
-        // Catches both Exception AND Error (e.g. "Call to undefined function")
+    } catch (Exception $e) {
         error_log('Auth error: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
         $response = ['success' => false, 'message' => 'Server error. Please try again.'];
     }
     
-    // Discard any accidental output that may have leaked in
     if (ob_get_length()) {
         ob_clean();
     }
@@ -214,14 +194,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_action'])) {
     exit();
 }
 
-// ============================================
-// NORMAL PAGE RENDER — flush clean buffer
-// ============================================
 if (ob_get_length()) {
     ob_end_clean();
 }
 
-// Recheck login state for page load
 $isLoggedIn = isset($_SESSION['user_id']);
 ?>
 <!DOCTYPE html>
@@ -234,7 +210,7 @@ $isLoggedIn = isset($_SESSION['user_id']);
     <link rel="stylesheet" href="homestyle.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
     <style>
-        /* Additional styles for auth page */
+        /* CSS remains 100% identical to your original */
         .auth-wrapper {
             min-height: 100vh;
             display: flex;
@@ -255,7 +231,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
             position: relative;
         }
         
-        /* Theme toggle at top right */
         .theme-toggle-container {
             position: absolute;
             top: 15px;
@@ -321,7 +296,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
             color: #05573c;
         }
         
-        /* Two column layout for registration */
         .form-row {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -590,7 +564,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
             background: #d0d0d0;
         }
         
-        /* Dark Mode Styles */
         body.dark-mode .auth-container {
             background: #1a1a2e;
         }
@@ -650,12 +623,10 @@ $isLoggedIn = isset($_SESSION['user_id']);
             background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
         }
         
-        /* Full width for login form */
         #loginForm .form-group {
             margin-bottom: 15px;
         }
         
-        /* Responsive */
         @media (max-width: 500px) {
             .form-row {
                 grid-template-columns: 1fr;
@@ -700,7 +671,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
                 <button id="themeToggleBtn"><i class="fas fa-moon"></i></button>
             </div>
             
-            <!-- Logo -->
             <div class="logo-container">
                 <img src="images/logo.png" alt="WittyMart Logo">
                 <h1>WittyMart</h1>
@@ -730,7 +700,7 @@ $isLoggedIn = isset($_SESSION['user_id']);
                 </button>
             </form>
             
-            <!-- Register Form - Two Columns -->
+            <!-- Register Form -->
             <form id="signupForm" method="POST">
                 <div class="form-row">
                     <div class="form-group">
@@ -796,7 +766,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
         </div>
     </div>
 
-    <!-- Confirmation Modal -->
     <div id="confirmModal" class="auth-modal">
         <div class="modal-content">
             <p><i class="fas fa-check-circle"></i> Confirm Registration</p>
@@ -809,9 +778,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
     </div>
 
     <script>
-        // ============================================
-        // DOM ELEMENTS
-        // ============================================
         const signupForm       = document.getElementById('signupForm');
         const loginForm        = document.getElementById('loginForm');
         const switchToLogin    = document.getElementById('switchToLogin');
@@ -826,9 +792,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
         const registerBtn      = document.getElementById('registerBtn');
         const loginBtn         = document.getElementById('loginBtn');
 
-        // ============================================
-        // PREVENT DOUBLE CLICK ON BUTTONS
-        // ============================================
         function setButtonLoading(button, loading) {
             if (loading) {
                 button.disabled = true;
@@ -839,7 +802,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
             }
         }
 
-        // Toggle password visibility
         document.getElementById('togglePassword').addEventListener('click', function() {
             const password = document.getElementById('password');
             if (password.type === 'password') {
@@ -862,9 +824,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
             }
         });
 
-        // ============================================
-        // SWITCH BETWEEN LOGIN AND REGISTER
-        // ============================================
         switchToLogin.addEventListener('click', function() {
             signupForm.classList.add('hidden');
             loginForm.classList.remove('hidden');
@@ -883,9 +842,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
             clearMessage();
         });
 
-        // ============================================
-        // SHOW PROGRESS
-        // ============================================
         function showProgress() {
             progressFill.style.width = '50%';
         }
@@ -894,15 +850,11 @@ $isLoggedIn = isset($_SESSION['user_id']);
             progressFill.style.width = '0%';
         }
 
-        // ============================================
-        // SHOW MESSAGE
-        // ============================================
         function showMessage(text, type) {
             messageDiv.className = 'message ' + type;
             messageDiv.innerHTML = '<i class="fas fa-' + (type === 'success' ? 'check-circle' : 'exclamation-circle') + '"></i> ' + text;
             messageDiv.style.display = 'block';
             
-            // Auto-hide after 5 seconds
             setTimeout(() => {
                 messageDiv.style.opacity = '0';
                 setTimeout(() => {
@@ -918,27 +870,19 @@ $isLoggedIn = isset($_SESSION['user_id']);
             messageDiv.innerHTML = '';
         }
 
-        // ============================================
-        // SAFE JSON PARSER — handles non-JSON responses gracefully
-        // ============================================
         async function safeJsonParse(response) {
             const text = await response.text();
             try {
                 return JSON.parse(text);
             } catch (e) {
-                // Log the raw response so you can see what PHP sent
                 console.error('Non-JSON response from server:', text.substring(0, 500));
                 throw new Error('Server returned invalid response. Check browser console for details.');
             }
         }
 
-        // ============================================
-        // HANDLE REGISTER FORM SUBMISSION
-        // ============================================
         signupForm.addEventListener('submit', function(e) {
             e.preventDefault();
             
-            // Validate passwords match
             const password        = document.getElementById('password').value;
             const confirmPassword = document.getElementById('confirmPassword').value;
             
@@ -952,26 +896,19 @@ $isLoggedIn = isset($_SESSION['user_id']);
                 return;
             }
             
-            // Show confirmation modal
             confirmModal.style.display = 'flex';
         });
 
-        // ============================================
-        // CONFIRM REGISTRATION
-        // ============================================
         confirmBtn.addEventListener('click', function() {
             confirmModal.style.display = 'none';
             
-            // Prevent double click
             setButtonLoading(registerBtn, true);
             
-            // Get form data
             const formData = new FormData(signupForm);
             formData.append('ajax_action', 'register');
             
             showProgress();
             
-            // Send AJAX request
             fetch('home.php', {
                 method: 'POST',
                 body: formData
@@ -983,7 +920,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
                 
                 if (data.success) {
                     showMessage(data.message, 'success');
-                    // Redirect after short delay
                     setTimeout(() => {
                         window.location.href = data.redirect || 'welcome.php';
                     }, 1500);
@@ -999,27 +935,19 @@ $isLoggedIn = isset($_SESSION['user_id']);
             });
         });
 
-        // ============================================
-        // CANCEL REGISTRATION
-        // ============================================
         cancelBtn.addEventListener('click', function() {
             confirmModal.style.display = 'none';
         });
 
-        // Close modal on outside click
         confirmModal.addEventListener('click', function(e) {
             if (e.target === this) {
                 this.style.display = 'none';
             }
         });
 
-        // ============================================
-        // HANDLE LOGIN FORM SUBMISSION
-        // ============================================
         loginForm.addEventListener('submit', function(e) {
             e.preventDefault();
             
-            // Prevent double click
             setButtonLoading(loginBtn, true);
             
             const formData = new FormData(loginForm);
@@ -1053,30 +981,20 @@ $isLoggedIn = isset($_SESSION['user_id']);
             });
         });
 
-        // ============================================
-        // THEME TOGGLE
-        // ============================================
         themeToggleBtn.addEventListener('click', function() {
             document.body.classList.toggle('dark-mode');
             const isDark = document.body.classList.contains('dark-mode');
             this.innerHTML = isDark ? '<i class="fas fa-sun"></i>' : '<i class="fas fa-moon"></i>';
-            
-            // Save preference
             localStorage.setItem('theme', isDark ? 'dark' : 'light');
         });
 
-        // Load saved theme preference
         const savedTheme = localStorage.getItem('theme');
         if (savedTheme === 'dark') {
             document.body.classList.add('dark-mode');
             themeToggleBtn.innerHTML = '<i class="fas fa-sun"></i>';
         }
 
-        // ============================================
-        // KEYBOARD SHORTCUTS
-        // ============================================
         document.addEventListener('keydown', function(e) {
-            // Enter key on password field triggers form submission
             if (e.key === 'Enter') {
                 const active = document.activeElement;
                 if (active && active.type === 'password') {
@@ -1087,7 +1005,6 @@ $isLoggedIn = isset($_SESSION['user_id']);
                 }
             }
             
-            // Escape key closes modal
             if (e.key === 'Escape' && confirmModal.style.display === 'flex') {
                 confirmModal.style.display = 'none';
             }
