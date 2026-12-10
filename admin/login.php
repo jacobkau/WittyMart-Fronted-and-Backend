@@ -4,8 +4,6 @@ require_once __DIR__ . '/../includes/config.php';
 if (isLoggedIn()) {
     redirect('dashboard.php');
 }
-<?php
-require_once __DIR__ . '/../includes/config.php';
 
 if (!function_exists('login')) {
     function login($email, $password) {
