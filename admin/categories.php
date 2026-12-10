@@ -1,106 +1,158 @@
 <?php
-
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-// Handle actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
-    $name = sanitize($_POST['name'] ?? '');
-    $slug = generateSlug($name);
-    
+    $name   = sanitize($_POST['name'] ?? '');
+    $slug   = generateSlug($name);
+
     try {
+        $categoriesColl = $db->selectCollection('categories');
+        $productsColl   = $db->selectCollection('products');
+
         switch ($action) {
             case 'add':
-                if ($name) {
-                    $stmt = $pdo->prepare("INSERT INTO categories (name, slug) VALUES (?, ?)");
-                    if ($stmt->execute([$name, $slug])) {
-                          logActivity(
-        'add_category',
-        'Added category: ' . $name,
-        $_SESSION['user_id'],
-        $_SESSION['user_name']
-    );
-                        $message = 'Category added successfully!';
-                        $messageType = 'success';
-                    } else {
-                        $message = 'Failed to add category.';
-                        $messageType = 'error';
-                    }
-                }
-                break;
-                
-            case 'edit':
-                $id = intval($_POST['id']);
-                if ($name && $id) {
-                    $stmt = $pdo->prepare("UPDATE categories SET name = ?, slug = ? WHERE id = ?");
-                    if ($stmt->execute([$name, $slug, $id])) {
-                           logActivity(
-        'update_category',
-        'Updated category: ' . $name . ' (ID: ' . $id . ')',
-        $_SESSION['user_id'],
-        $_SESSION['user_name']
-    );
-                        $message = 'Category updated successfully!';
-                        $messageType = 'success';
-                    } else {
-                        $message = 'Failed to update category.';
-                        $messageType = 'error';
-                    }
-                }
-                break;
-                
-            case 'delete':
-                $id = intval($_POST['id']);
-                // Check if category has products
-                $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM products WHERE category_id = ?");
-                $stmt->execute([$id]);
-                $count = $stmt->fetch()['count'];
-                
-                if ($count > 0) {
-                    $message = 'Cannot delete category with products. Move products first.';
+                if ($name === '') {
+                    $message     = 'Category name is required.';
                     $messageType = 'error';
+                    break;
+                }
+
+                $existing = $categoriesColl->findOne([
+                    '$or' => [
+                        ['name' => $name],
+                        ['slug' => $slug],
+                    ],
+                ]);
+                if ($existing) {
+                    $message     = 'A category with this name already exists.';
+                    $messageType = 'error';
+                    break;
+                }
+
+                $result = $categoriesColl->insertOne([
+                    'name'       => $name,
+                    'slug'       => $slug,
+                    'created_at' => new MongoDB\BSON\UTCDateTime(),
+                ]);
+
+                if ($result->getInsertedCount() > 0) {
+                    logActivity('add_category', 'Added category: ' . $name, $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Category added successfully!';
+                    $messageType = 'success';
                 } else {
-                    $stmt = $pdo->prepare("DELETE FROM categories WHERE id = ?");
-                    if ($stmt->execute([$id])) {
-                           logActivity(
-        'delete_category',
-        'Deleted category: ' . $category_name . ' (ID: ' . $id . ')',
-        $_SESSION['user_id'],
-        $_SESSION['user_name']
-    );
-                        $message = 'Category deleted successfully!';
-                        $messageType = 'success';
-                    } else {
-                        $message = 'Failed to delete category.';
-                        $messageType = 'error';
-                    }
+                    $message     = 'Failed to add category.';
+                    $messageType = 'error';
+                }
+                break;
+
+            case 'edit':
+                $id = trim($_POST['id'] ?? '');
+                if ($name === '' || $id === '') {
+                    $message     = 'Category name is required.';
+                    $messageType = 'error';
+                    break;
+                }
+
+                $existing = $categoriesColl->findOne([
+                    '$or' => [
+                        ['name' => $name],
+                        ['slug' => $slug],
+                    ],
+                    '_id' => ['$ne' => new MongoDB\BSON\ObjectId($id)],
+                ]);
+                if ($existing) {
+                    $message     = 'Another category with this name already exists.';
+                    $messageType = 'error';
+                    break;
+                }
+
+                $res = $categoriesColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => [
+                        'name'       => $name,
+                        'slug'       => $slug,
+                        'updated_at' => new MongoDB\BSON\UTCDateTime(),
+                    ]]
+                );
+
+                if ($res->getMatchedCount() > 0) {
+                    logActivity('update_category', 'Updated category: ' . $name . ' (ID: ' . $id . ')', $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Category updated successfully!';
+                    $messageType = 'success';
+                } else {
+                    $message     = 'Failed to update category.';
+                    $messageType = 'error';
+                }
+                break;
+
+            case 'delete':
+                $id = trim($_POST['id'] ?? '');
+                if ($id === '') {
+                    $message     = 'Invalid category ID.';
+                    $messageType = 'error';
+                    break;
+                }
+
+                $count = $productsColl->countDocuments(['category_id' => (string)$id]);
+                if ($count > 0) {
+                    $message     = 'Cannot delete category with products. Move products first.';
+                    $messageType = 'error';
+                    break;
+                }
+
+                $category = $categoriesColl->findOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['projection' => ['name' => 1]]
+                );
+
+                $res = $categoriesColl->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+
+                if ($res->getDeletedCount() > 0) {
+                    $catName = $category['name'] ?? 'Unknown';
+                    logActivity('delete_category', 'Deleted category: ' . $catName . ' (ID: ' . $id . ')', $_SESSION['user_id'], $_SESSION['user_name']);
+                    $message     = 'Category deleted successfully!';
+                    $messageType = 'success';
+                } else {
+                    $message     = 'Failed to delete category.';
+                    $messageType = 'error';
                 }
                 break;
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Category action error: ' . $e->getMessage());
-        $message = 'Database error: ' . $e->getMessage();
+        $message     = 'Database error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// ===== GET CATEGORIES =====
+$categories = [];
 try {
-    $stmt = $pdo->query("SELECT * FROM categories ORDER BY name");
-    $categories = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $cursor = $db->selectCollection('categories')->find([], ['sort' => ['name' => 1]]);
+    $productsColl = $db->selectCollection('products');
+
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $arr['product_count'] = $productsColl->countDocuments(['category_id' => $arr['id']]);
+
+        if (isset($doc['created_at']) && $doc['created_at'] instanceof MongoDB\BSON\UTCDateTime) {
+            $arr['created_at'] = $doc['created_at']->toDateTime()->format('M d, Y');
+        } elseif (!empty($arr['created_at'])) {
+            $t = strtotime((string)$arr['created_at']);
+            $arr['created_at'] = $t ? date('M d, Y', $t) : '—';
+        } else {
+            $arr['created_at'] = '—';
+        }
+
+        $categories[] = $arr;
+    }
+} catch (Exception $e) {
     error_log('Get categories error: ' . $e->getMessage());
-    $categories = [];
 }
 
 $page_title = 'Categories';
@@ -116,11 +168,10 @@ $page_title = 'Categories';
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body>
-    <?php include "header.php"?>
+    <?php include "header.php"; ?>
     <div class="admin-wrapper">
-      <?php include "sidebar.php" ?>
+        <?php include "sidebar.php"; ?>
 
-        <!-- Main Content -->
         <main class="admin-main">
             <header class="admin-header" style="margin-bottom:20px">
                 <button class="btn-primary" onclick="openModal('addCategoryModal')">
@@ -135,14 +186,12 @@ $page_title = 'Categories';
                 </div>
             <?php endif; ?>
 
-            <!-- Categories Table -->
             <div class="admin-card" style="padding:14px">
                 <div class="card-body" style="padding:14px">
                     <?php if (count($categories) > 0): ?>
                         <table class="admin-table">
                             <thead>
                                 <tr>
-                                    <th>ID</th>
                                     <th>Name</th>
                                     <th>Slug</th>
                                     <th>Products</th>
@@ -153,32 +202,27 @@ $page_title = 'Categories';
                             <tbody>
                                 <?php foreach ($categories as $category): ?>
                                     <tr>
-                                        <td>#<?php echo htmlspecialchars($category['id']); ?></td>
                                         <td><?php echo htmlspecialchars($category['name']); ?></td>
-                                        <td><?php echo htmlspecialchars($category['slug']); ?></td>
+                                        <td><code><?php echo htmlspecialchars($category['slug']); ?></code></td>
                                         <td>
-                                            <?php
-                                            try {
-                                                $stmt = $pdo->prepare("SELECT COUNT(*) as count FROM products WHERE category_id = ?");
-                                                $stmt->execute([$category['id']]);
-                                                echo $stmt->fetch()['count'];
-                                            } catch (PDOException $e) {
-                                                echo '0';
-                                            }
-                                            ?>
+                                            <span class="badge badge-info"><?php echo (int)$category['product_count']; ?></span>
                                         </td>
-                                        <td><?php echo date('M d, Y', strtotime($category['created_at'])); ?></td>
+                                        <td><?php echo htmlspecialchars($category['created_at']); ?></td>
                                         <td>
-                                            <button class="btn-sm btn-edit" onclick="editCategory(<?php echo $category['id']; ?>, '<?php echo addslashes($category['name']); ?>')">
-                                                <i class="fas fa-edit"></i>
-                                            </button>
-                                            <form method="POST" style="display:inline;">
-                                                <input type="hidden" name="action" value="delete">
-                                                <input type="hidden" name="id" value="<?php echo $category['id']; ?>">
-                                                <button type="submit" class="btn-sm btn-delete" onclick="return confirm('Are you sure you want to delete this category?')">
-                                                    <i class="fas fa-trash"></i>
+                                            <div class="action-buttons" style="display:flex; gap:5px;">
+                                                <button class="btn-sm btn-edit"
+                                                        onclick='editCategory(<?php echo json_encode($category['id']); ?>, <?php echo json_encode($category['name'], JSON_HEX_APOS|JSON_HEX_QUOT); ?>)'
+                                                        title="Edit">
+                                                    <i class="fas fa-edit"></i>
                                                 </button>
-                                            </form>
+                                                <form method="POST" style="display:inline;" onsubmit="return confirm('Are you sure you want to delete this category?')">
+                                                    <input type="hidden" name="action" value="delete">
+                                                    <input type="hidden" name="id" value="<?php echo htmlspecialchars($category['id']); ?>">
+                                                    <button type="submit" class="btn-sm btn-delete" title="Delete">
+                                                        <i class="fas fa-trash"></i>
+                                                    </button>
+                                                </form>
+                                            </div>
                                         </td>
                                     </tr>
                                 <?php endforeach; ?>
@@ -195,7 +239,6 @@ $page_title = 'Categories';
         </main>
     </div>
 
-    <!-- Add Category Modal -->
     <div id="addCategoryModal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -215,7 +258,6 @@ $page_title = 'Categories';
         </div>
     </div>
 
-    <!-- Edit Category Modal -->
     <div id="editCategoryModal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -241,27 +283,25 @@ $page_title = 'Categories';
             document.getElementById(id).style.display = 'block';
             document.body.style.overflow = 'hidden';
         }
-        
+
         function closeModal(id) {
             document.getElementById(id).style.display = 'none';
             document.body.style.overflow = 'auto';
         }
-        
+
         function editCategory(id, name) {
-            document.getElementById('editCategoryId').value = id;
+            document.getElementById('editCategoryId').value   = id;
             document.getElementById('editCategoryName').value = name;
             openModal('editCategoryModal');
         }
-        
-        // Close modal on outside click
+
         window.onclick = function(event) {
             if (event.target.classList.contains('modal')) {
                 event.target.style.display = 'none';
                 document.body.style.overflow = 'auto';
             }
         }
-        
-        // Close modal with Escape key
+
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {
                 document.querySelectorAll('.modal').forEach(modal => {
