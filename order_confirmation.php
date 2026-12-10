@@ -1,7 +1,4 @@
 <?php
-// ============================================
-// ORDER CONFIRMATION WITH DEFERRED STK PUSH + SERVER-SIDE EMAILJS
-// ============================================
 require_once 'includes/config.php';
 
 if (!isset($_SESSION['user_id'])) {
@@ -10,15 +7,8 @@ if (!isset($_SESSION['user_id'])) {
 }
 
 $user_id = $_SESSION['user_id'];
-
-// ============================================
-// SITE URL
-// ============================================
 $siteUrl = 'https://wittymart.onrender.com';
 
-// ============================================
-// ENV GET HELPER
-// ============================================
 function env_get($key, $default = '') {
     $v = getenv($key);
     if ($v !== false && $v !== '') return $v;
@@ -27,9 +17,6 @@ function env_get($key, $default = '') {
     return $default;
 }
 
-// ============================================
-// RESOLVE ORDER NUMBER
-// ============================================
 $order_number = $_SESSION['order_number'] ?? '';
 
 if (!$order_number && !empty($_GET['order'])) {
@@ -38,14 +25,12 @@ if (!$order_number && !empty($_GET['order'])) {
 
 if (!$order_number) {
     try {
-        $stmt = $pdo->prepare("
-            SELECT order_number FROM orders 
-            WHERE user_id = ? 
-            ORDER BY id DESC LIMIT 1
-        ");
-        $stmt->execute([$user_id]);
-        $order_number = $stmt->fetchColumn() ?: '';
-    } catch (PDOException $e) {
+        $last = $db->selectCollection('orders')->findOne(
+            ['user_id' => $user_id],
+            ['sort' => ['_id' => -1]]
+        );
+        $order_number = $last['order_number'] ?? '';
+    } catch (Exception $e) {
         error_log('Order confirmation fallback: ' . $e->getMessage());
     }
 }
@@ -55,14 +40,11 @@ if (!$order_number) {
     exit();
 }
 
-// ============================================
-// CAPTURE STK DETAILS BEFORE CLEARING SESSION
-// ============================================
 $stk_needed    = !empty($_SESSION['stk_needed']);
 $stk_phone     = $_SESSION['stk_phone']     ?? '';
 $stk_amount    = $_SESSION['stk_amount']    ?? 0;
 $stk_reference = $_SESSION['stk_reference'] ?? '';
-$stk_order_id  = $_SESSION['order_id']      ?? 0;
+$stk_order_id  = $_SESSION['order_id']      ?? '';
 
 unset(
     $_SESSION['order_success'],
@@ -74,70 +56,64 @@ unset(
     $_SESSION['stk_reference']
 );
 
-// ============================================
-// FETCH ORDER + ITEMS
-// ============================================
 $order = null;
 $items = [];
 
 try {
-    $stmt = $pdo->prepare("
-        SELECT * FROM orders 
-        WHERE order_number = ? AND user_id = ?
-    ");
-    $stmt->execute([$order_number, $user_id]);
-    $order = $stmt->fetch(PDO::FETCH_ASSOC);
+    $order = $db->selectCollection('orders')->findOne([
+        'order_number' => $order_number,
+        'user_id'      => $user_id,
+    ]);
 
     if ($order) {
-        $stmt = $pdo->prepare("
-            SELECT oi.*, p.image, p.image_url
-            FROM order_items oi
-            LEFT JOIN products p ON oi.product_id = p.id
-            WHERE oi.order_id = ?
-            ORDER BY oi.id ASC
-        ");
-        $stmt->execute([$order['id']]);
-        $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $orderIdStr = (string)$order['_id'];
+
+        $itemsColl = $db->selectCollection('order_items');
+        $prodColl  = $db->selectCollection('products');
+
+        $cursor = $itemsColl->find(['order_id' => $orderIdStr], ['sort' => ['_id' => 1]]);
+        foreach ($cursor as $it) {
+            $itArr = (array)$it;
+            $itArr['id'] = (string)$it['_id'];
+
+            $img = null;
+            if (!empty($it['product_id'])) {
+                try {
+                    $img = $prodColl->findOne(
+                        ['_id' => new MongoDB\BSON\ObjectId($it['product_id'])],
+                        ['projection' => ['image' => 1, 'image_url' => 1]]
+                    );
+                } catch (Exception $e) {}
+            }
+            $itArr['image']     = $img['image']     ?? null;
+            $itArr['image_url'] = $img['image_url'] ?? null;
+
+            $items[] = $itArr;
+        }
 
         if (!$stk_order_id) {
-            $stk_order_id  = (int)$order['id'];
+            $stk_order_id  = $orderIdStr;
             $stk_phone     = $order['mpesa_phone'] ?? '';
-            $stk_amount    = (float)$order['total'];
-            $stk_reference = 'ORD' . $order['id'];
+            $stk_amount    = (float)($order['total'] ?? 0);
+            $stk_reference = 'ORD' . $orderIdStr;
 
-            // Only M-Pesa triggers an automatic STK push.
-            // Paybill is a manual payment (customer uses M-Pesa menu).
-            $stk_needed = ($order['payment_method'] === 'mpesa')
-                          && !empty($order['mpesa_phone'])
-                          && $order['payment_status'] === 'awaiting_payment';
+            $stk_needed = ($order['payment_method'] ?? '') === 'mpesa'
+                       && !empty($order['mpesa_phone'])
+                       && ($order['payment_status'] ?? '') === 'awaiting_payment';
         }
     }
-} catch (PDOException $e) {
+} catch (Exception $e) {
     error_log('Order confirmation fetch: ' . $e->getMessage());
 }
 
 $user = getCurrentUser();
 
-$itemsText = '';
-foreach ($items as $it) {
-    $itemsText .= $it['product_name'] . ' × ' . $it['quantity'] . ' — Ksh ' . number_format($it['total'], 0) . "\n";
-}
-
-// ============================================
-// BUILD EMAIL — ITEMS HTML (Cloudinary images)
-// ============================================
 $itemsHtml = '';
 foreach ($items as $it) {
     $img = '';
     if (!empty($it['image_url']) && preg_match('#^https?://#i', $it['image_url'])) {
-        if (strpos($it['image_url'], '/upload/') !== false
-            && strpos($it['image_url'], 'w_128') === false) {
-            $img = preg_replace(
-                '#/upload/#',
-                '/upload/w_128,h_128,c_fill,q_auto,f_auto/',
-                $it['image_url'],
-                1
-            );
+        if (strpos($it['image_url'], '/upload/') !== false && strpos($it['image_url'], 'w_128') === false) {
+            $img = preg_replace('#/upload/#', '/upload/w_128,h_128,c_fill,q_auto,f_auto/', $it['image_url'], 1);
         } else {
             $img = $it['image_url'];
         }
@@ -150,23 +126,22 @@ foreach ($items as $it) {
     $itemsHtml .= '<table role="presentation" cellpadding="0" cellspacing="0" style="width: 100%; border-collapse: collapse; margin-top: 4px;">'
               .    '<tr style="vertical-align: top;">'
               .      '<td style="padding: 16px 8px 8px 4px; width: 76px;">'
-              .        '<img src="' . htmlspecialchars($img, ENT_QUOTES) . '" alt="' . htmlspecialchars($it['product_name'], ENT_QUOTES) . '" width="64" height="64" style="height: 64px; width: 64px; object-fit: cover; border-radius: 8px; background: #f5f5f5; display: block; border: 0;">'
+              .        '<img src="' . htmlspecialchars($img, ENT_QUOTES) . '" alt="' . htmlspecialchars($it['product_name'] ?? '', ENT_QUOTES) . '" width="64" height="64" style="height: 64px; width: 64px; object-fit: cover; border-radius: 8px; background: #f5f5f5; display: block; border: 0;">'
               .      '</td>'
               .      '<td style="padding: 16px 8px 8px 8px; width: 100%;">'
-              .        '<div style="font-weight: 600; color: #222;">' . htmlspecialchars($it['product_name']) . '</div>'
-              .        '<div style="font-size: 13px; color: #888; padding-top: 4px;">QTY: ' . (int)$it['quantity'] . ' &nbsp;·&nbsp; Ksh ' . number_format((float)$it['price'], 0) . ' each</div>'
+              .        '<div style="font-weight: 600; color: #222;">' . htmlspecialchars($it['product_name'] ?? '') . '</div>'
+              .        '<div style="font-size: 13px; color: #888; padding-top: 4px;">QTY: ' . (int)($it['quantity'] ?? 0) . ' &nbsp;·&nbsp; Ksh ' . number_format((float)($it['price'] ?? 0), 0) . ' each</div>'
               .      '</td>'
               .      '<td style="padding: 16px 4px 8px 0; white-space: nowrap; text-align: right; font-weight: 700; color: #05573c;">'
-              .        'Ksh ' . number_format((float)$it['total'], 0)
+              .        'Ksh ' . number_format((float)($it['total'] ?? 0), 0)
               .      '</td>'
               .    '</tr>'
               .  '</table>'
               .  '<div style="border-bottom: 1px solid #f0f0f0;"></div>';
 }
 
-// Totals
 $subtotal = 0;
-foreach ($items as $it) $subtotal += (float)$it['total'];
+foreach ($items as $it) $subtotal += (float)($it['total'] ?? 0);
 
 $discount  = (float)($order['coupon_discount'] ?? 0);
 $couponRow = '';
@@ -179,14 +154,22 @@ if ($discount > 0) {
                . '</tr>';
 }
 
-$orderDate = $order ? date('d M Y, H:i', strtotime($order['created_at'])) : '';
+$orderDate = '';
+if ($order && !empty($order['created_at'])) {
+    $ts = $order['created_at'];
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) {
+        $orderDate = $ts->toDateTime()->format('d M Y, H:i');
+    } else {
+        $orderDate = date('d M Y, H:i', strtotime((string)$ts));
+    }
+}
 
 $paymentTitle   = 'Order Confirmed';
 $paymentMessage = 'Your order has been received and is being processed.';
 if ($order) {
     $pm = $order['payment_method'] ?? '';
     $ps = $order['payment_status'] ?? '';
-    $totalFmt = number_format((float)$order['total'], 0);
+    $totalFmt = number_format((float)($order['total'] ?? 0), 0);
 
     if (in_array($pm, ['mpesa', 'paybill'])) {
         if ($ps === 'paid') {
@@ -211,12 +194,9 @@ if ($order) {
 $orderUrl = $siteUrl . '/order_confirmation.php?order=' . urlencode($order_number);
 $shopUrl  = $siteUrl . '/shop.php';
 
-// ============================================
-// BUILD FULL EMAIL BODY (single variable for EmailJS)
-// ============================================
 $shippingFeeFmt = number_format((float)($order['shipping_fee'] ?? 0), 0);
 $subtotalFmt    = number_format($subtotal, 0);
-$orderTotalFmt  = $order ? number_format($order['total'], 0) : '0';
+$orderTotalFmt  = $order ? number_format((float)($order['total'] ?? 0), 0) : '0';
 
 $deliveryRecipient = htmlspecialchars($order['delivery_recipient'] ?? ($user['name'] ?? ''), ENT_QUOTES);
 $deliveryAddress   = htmlspecialchars($order['shipping_address'] ?? '', ENT_QUOTES);
@@ -231,7 +211,6 @@ $orderUrlHtml      = htmlspecialchars($orderUrl, ENT_QUOTES);
 $shopUrlHtml       = htmlspecialchars($shopUrl, ENT_QUOTES);
 
 $emailBody  = '';
-
 $emailBody .= '<div style="border-top: 6px solid #05573c; padding: 16px;">'
           .     '<a style="text-decoration: none; outline: none; margin-right: 8px; vertical-align: middle;" href="' . $shopUrlHtml . '" target="_blank">'
           .       '<span style="display: inline-block; height: 32px; width: 32px; line-height: 32px; text-align: center; background: #05573c; color: #fff; border-radius: 8px; font-weight: 800; vertical-align: middle; font-size: 16px;">W</span>'
@@ -295,13 +274,10 @@ $emailBodyFull = '<div style="font-family: system-ui, -apple-system, \'Segoe UI\
                .   '</div>'
                . '</div>';
 
-// ============================================
-// SERVER-SIDE EMAIL SEND (idempotent per order)
-// ============================================
 $emailSendStatus = 'skipped';
 
 if ($order && !empty($user['email'])) {
-    $emailSessionKey = 'email_sent_' . (int)$order['id'];
+    $emailSessionKey = 'email_sent_' . (string)$order['_id'];
 
     if (!empty($_SESSION[$emailSessionKey])) {
         $emailSendStatus = 'already';
@@ -345,212 +321,50 @@ $page_title = 'Order Confirmed';
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
     <style>
-        .oc-wrap {
-            max-width: 680px;
-            margin: 40px auto;
-            padding: 40px 30px;
-            background: #fff;
-            border-radius: 14px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.08);
-            text-align: center;
-        }
+        .oc-wrap { max-width: 680px; margin: 40px auto; padding: 40px 30px; background: #fff; border-radius: 14px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); text-align: center; }
         .oc-wrap i.big { font-size: 72px; color: #28a745; margin-bottom: 20px; }
         .oc-wrap h1 { color: #05573c; margin: 0 0 10px; font-size: 26px; }
         .oc-wrap p { color: #666; line-height: 1.6; font-size: 15px; }
-
-        .oc-num {
-            font-size: 20px;
-            font-weight: 700;
-            color: #333;
-            background: #f0faf5;
-            border: 2px dashed #05573c;
-            padding: 14px;
-            border-radius: 10px;
-            margin: 20px 0;
-            letter-spacing: 1px;
-            font-family: monospace;
-        }
-
-        .oc-summary {
-            text-align: left;
-            background: #f8f9fa;
-            padding: 20px;
-            border-radius: 10px;
-            margin-top: 24px;
-        }
-        .oc-summary h3 {
-            margin: 0 0 12px;
-            font-size: 13px;
-            text-transform: uppercase;
-            color: #888;
-            letter-spacing: 0.8px;
-        }
-        .oc-line {
-            display: flex;
-            justify-content: space-between;
-            padding: 6px 0;
-            font-size: 14px;
-            color: #555;
-        }
-        .oc-line.total {
-            font-weight: 700;
-            color: #05573c;
-            font-size: 16px;
-            border-top: 2px solid #05573c;
-            padding-top: 12px;
-            margin-top: 10px;
-        }
-
-        .oc-status-card {
-            padding: 16px 18px;
-            border-radius: 10px;
-            margin-top: 20px;
-            text-align: left;
-            font-size: 14px;
-            line-height: 1.6;
-            display: flex;
-            gap: 12px;
-            align-items: flex-start;
-        }
+        .oc-num { font-size: 20px; font-weight: 700; color: #333; background: #f0faf5; border: 2px dashed #05573c; padding: 14px; border-radius: 10px; margin: 20px 0; letter-spacing: 1px; font-family: monospace; }
+        .oc-summary { text-align: left; background: #f8f9fa; padding: 20px; border-radius: 10px; margin-top: 24px; }
+        .oc-summary h3 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; color: #888; letter-spacing: 0.8px; }
+        .oc-line { display: flex; justify-content: space-between; padding: 6px 0; font-size: 14px; color: #555; }
+        .oc-line.total { font-weight: 700; color: #05573c; font-size: 16px; border-top: 2px solid #05573c; padding-top: 12px; margin-top: 10px; }
+        .oc-status-card { padding: 16px 18px; border-radius: 10px; margin-top: 20px; text-align: left; font-size: 14px; line-height: 1.6; display: flex; gap: 12px; align-items: flex-start; }
         .oc-status-card i { font-size: 20px; flex-shrink: 0; margin-top: 2px; }
         .oc-status-card strong { display: block; margin-bottom: 4px; }
         .oc-status-card small { opacity: 0.85; display: block; margin-top: 6px; }
-
         .oc-status-card.mpesa { background: #d1ecf1; color: #0c5460; border-left: 4px solid #17a2b8; }
         .oc-status-card.mpesa-warn { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
         .oc-status-card.cod { background: #d4edda; color: #155724; border-left: 4px solid #28a745; }
         .oc-status-card.failed { background: #f8d7da; color: #721c24; border-left: 4px solid #dc3545; }
         .oc-status-card.paybill { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
-
-        .paybill-details {
-            margin-top: 10px;
-            padding: 12px 14px;
-            background: #fff;
-            border-radius: 8px;
-            font-family: 'SF Mono', 'Courier New', monospace;
-            font-size: 14px;
-            line-height: 1.8;
-            border: 1px dashed #d4a017;
-        }
+        .paybill-details { margin-top: 10px; padding: 12px 14px; background: #fff; border-radius: 8px; font-family: 'SF Mono', 'Courier New', monospace; font-size: 14px; line-height: 1.8; border: 1px dashed #d4a017; }
         .paybill-details strong { color: #333; }
-
-        .receipt-btn-row {
-            display: flex;
-            justify-content: center;
-            margin-top: 14px;
-        }
-        .btn-receipt {
-            display: inline-flex;
-            align-items: center;
-            gap: 9px;
-            padding: 12px 26px;
-            background: #fff;
-            color: #05573c;
-            border: 2px solid #05573c;
-            border-radius: 10px;
-            font-size: 14px;
-            font-weight: 700;
-            text-decoration: none;
-            cursor: pointer;
-            font-family: inherit;
-            transition: all 0.18s ease;
-            box-shadow: 0 2px 6px rgba(5,87,60,0.08);
-        }
-        .btn-receipt:hover {
-            background: #05573c;
-            color: #fff;
-            box-shadow: 0 4px 12px rgba(5,87,60,0.25);
-            transform: translateY(-1px);
-        }
+        .receipt-btn-row { display: flex; justify-content: center; margin-top: 14px; }
+        .btn-receipt { display: inline-flex; align-items: center; gap: 9px; padding: 12px 26px; background: #fff; color: #05573c; border: 2px solid #05573c; border-radius: 10px; font-size: 14px; font-weight: 700; text-decoration: none; cursor: pointer; font-family: inherit; transition: all 0.18s ease; box-shadow: 0 2px 6px rgba(5,87,60,0.08); }
+        .btn-receipt:hover { background: #05573c; color: #fff; box-shadow: 0 4px 12px rgba(5,87,60,0.25); transform: translateY(-1px); }
         .btn-receipt i { font-size: 15px; }
-
-        .receipt-hint {
-            font-size: 12px;
-            color: #888;
-            margin-top: 8px;
-            text-align: center;
-        }
-
-        .oc-actions {
-            display: flex;
-            gap: 12px;
-            justify-content: center;
-            flex-wrap: wrap;
-            margin-top: 28px;
-        }
-        .oc-btn {
-            padding: 12px 26px;
-            background: #05573c;
-            color: #fff;
-            border-radius: 8px;
-            text-decoration: none;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 14px;
-            transition: all 0.2s;
-            border: none;
-            cursor: pointer;
-            font-family: inherit;
-        }
+        .receipt-hint { font-size: 12px; color: #888; margin-top: 8px; text-align: center; }
+        .oc-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
+        .oc-btn { padding: 12px 26px; background: #05573c; color: #fff; border-radius: 8px; text-decoration: none; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; transition: all 0.2s; border: none; cursor: pointer; font-family: inherit; }
         .oc-btn:hover { background: #03402c; }
         .oc-btn.secondary { background: #6c757d; }
         .oc-btn.secondary:hover { background: #5a6268; }
-
-        .email-status {
-            margin-top: 20px;
-            font-size: 13px;
-            color: #888;
-            min-height: 20px;
-        }
+        .email-status { margin-top: 20px; font-size: 13px; color: #888; min-height: 20px; }
         .email-status .ok { color: #28a745; }
         .email-status .err { color: #ffc107; }
-
-        .pay-status {
-            margin-top: 16px;
-            font-size: 13px;
-            color: #0c5460;
-            background: #e8f4f8;
-            padding: 12px 14px;
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
+        .pay-status { margin-top: 16px; font-size: 13px; color: #0c5460; background: #e8f4f8; padding: 12px 14px; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
         .pay-status.paid { background: #d4edda; color: #155724; }
         .pay-status.failed { background: #f8d7da; color: #721c24; }
         .pay-status.timeout { background: #fff3cd; color: #856404; }
-
-        .pay-status .pay-actions {
-            display: flex;
-            gap: 8px;
-            margin-left: 8px;
-            flex-wrap: wrap;
-        }
-        .pay-status .pay-actions a,
-        .pay-status .pay-actions button {
-            padding: 5px 12px;
-            border-radius: 6px;
-            font-size: 12px;
-            font-weight: 600;
-            text-decoration: none;
-            cursor: pointer;
-            border: none;
-            font-family: inherit;
-        }
+        .pay-status .pay-actions { display: flex; gap: 8px; margin-left: 8px; flex-wrap: wrap; }
+        .pay-status .pay-actions a, .pay-status .pay-actions button { padding: 5px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; text-decoration: none; cursor: pointer; border: none; font-family: inherit; }
         .pay-status .btn-retry { background: #05573c; color: #fff; }
         .pay-status .btn-retry:hover { background: #03402c; }
         .pay-status .btn-orders { background: rgba(0,0,0,0.08); color: inherit; }
         .pay-status .btn-orders:hover { background: rgba(0,0,0,0.15); }
-
-        .pay-countdown {
-            font-size: 12px;
-            opacity: 0.8;
-            margin-left: 4px;
-        }
+        .pay-countdown { font-size: 12px; opacity: 0.8; margin-left: 4px; }
     </style>
 </head>
 <body>
@@ -568,28 +382,28 @@ $page_title = 'Order Confirmed';
                     <h3>Order Summary</h3>
                     <?php foreach ($items as $it): ?>
                         <div class="oc-line">
-                            <span><?php echo htmlspecialchars($it['product_name']); ?> × <?php echo $it['quantity']; ?></span>
-                            <span>Ksh <?php echo number_format($it['total'], 0); ?></span>
+                            <span><?php echo htmlspecialchars($it['product_name'] ?? ''); ?> × <?php echo (int)($it['quantity'] ?? 0); ?></span>
+                            <span>Ksh <?php echo number_format((float)($it['total'] ?? 0), 0); ?></span>
                         </div>
                     <?php endforeach; ?>
                     <div class="oc-line">
                         <span>Transport</span>
-                        <span>Ksh <?php echo number_format($order['shipping_fee'] ?? 0, 0); ?></span>
+                        <span>Ksh <?php echo number_format((float)($order['shipping_fee'] ?? 0), 0); ?></span>
                     </div>
                     <div class="oc-line total">
                         <span>Total</span>
-                        <span>Ksh <?php echo number_format($order['total'], 0); ?></span>
+                        <span>Ksh <?php echo number_format((float)($order['total'] ?? 0), 0); ?></span>
                     </div>
                 </div>
 
-                <?php if (in_array($order['payment_method'], ['mpesa', 'paybill'])): ?>
-                    <?php if ($order['payment_status'] === 'paid'): ?>
+                <?php if (in_array($order['payment_method'] ?? '', ['mpesa', 'paybill'])): ?>
+                    <?php if (($order['payment_status'] ?? '') === 'paid'): ?>
                         <div class="oc-status-card cod" id="mpesaCard">
                             <i class="fas fa-check-circle"></i>
                             <div>
                                 <strong>Payment Confirmed</strong>
                                 We've received your payment of
-                                <strong>Ksh <?php echo number_format($order['total'], 0); ?></strong>.
+                                <strong>Ksh <?php echo number_format((float)($order['total'] ?? 0), 0); ?></strong>.
                                 Your order is now being processed.
                                 <?php if (!empty($order['mpesa_receipt'])): ?>
                                     <small>Receipt: <?php echo htmlspecialchars($order['mpesa_receipt']); ?></small>
@@ -609,7 +423,7 @@ $page_title = 'Order Confirmed';
                             Opens in a new tab &mdash; use "Save as PDF" in the print dialog.
                         </div>
 
-                    <?php elseif ($order['payment_status'] === 'failed'): ?>
+                    <?php elseif (($order['payment_status'] ?? '') === 'failed'): ?>
                         <div class="oc-status-card failed" id="mpesaCard">
                             <i class="fas fa-times-circle"></i>
                             <div>
@@ -632,8 +446,7 @@ $page_title = 'Order Confirmed';
                             </div>
                         </div>
 
-                    <?php elseif ($order['payment_method'] === 'paybill'): ?>
-                        <!-- ===== PAYBILL — MANUAL PAYMENT ===== -->
+                    <?php elseif (($order['payment_method'] ?? '') === 'paybill'): ?>
                         <div class="oc-status-card paybill" id="paybillCard">
                             <i class="fas fa-receipt"></i>
                             <div>
@@ -642,7 +455,7 @@ $page_title = 'Order Confirmed';
                                 <div class="paybill-details">
                                     <div><strong>Business Number:</strong> <?php echo htmlspecialchars($order['paybill_number'] ?: '—'); ?></div>
                                     <div><strong>Account Number:</strong> <?php echo htmlspecialchars($order['paybill_account'] ?: $order_number); ?></div>
-                                    <div><strong>Amount:</strong> Ksh <?php echo number_format($order['total'], 0); ?></div>
+                                    <div><strong>Amount:</strong> Ksh <?php echo number_format((float)($order['total'] ?? 0), 0); ?></div>
                                 </div>
                                 <small>Once we confirm your payment, this order will be marked as paid and we'll start processing it.</small>
                             </div>
@@ -663,7 +476,7 @@ $page_title = 'Order Confirmed';
                                 <strong>Payment Request Sent</strong>
                                 Check your phone <strong><?php echo htmlspecialchars($order['mpesa_phone'] ?? ''); ?></strong>
                                 and enter your M-Pesa PIN to complete payment of
-                                <strong>Ksh <?php echo number_format($order['total'], 0); ?></strong>.
+                                <strong>Ksh <?php echo number_format((float)($order['total'] ?? 0), 0); ?></strong>.
                                 <small>
                                     Didn't receive the prompt? Wait for the counter below or
                                     <a href="orders.php" style="color:#0c5460; font-weight:600;">retry from My Orders</a>.
@@ -678,12 +491,12 @@ $page_title = 'Order Confirmed';
                         </div>
                     <?php endif; ?>
 
-                <?php elseif ($order['payment_method'] === 'pay_on_delivery' || $order['payment_method'] === 'cash'): ?>
+                <?php elseif (in_array($order['payment_method'] ?? '', ['pay_on_delivery', 'cash'])): ?>
                     <div class="oc-status-card cod">
                         <i class="fas fa-money-bill-wave"></i>
                         <div>
                             <strong>Pay on Delivery</strong>
-                            Have <strong>Ksh <?php echo number_format($order['total'], 0); ?></strong>
+                            Have <strong>Ksh <?php echo number_format((float)($order['total'] ?? 0), 0); ?></strong>
                             ready in cash when we deliver to
                             <strong><?php echo htmlspecialchars($order['delivery_county'] ?? ''); ?></strong>.
                             <small>Our rider will call <?php echo htmlspecialchars($order['delivery_phone'] ?? ''); ?> before arriving.</small>
@@ -723,16 +536,12 @@ $page_title = 'Order Confirmed';
     </main>
     <?php include "footer.php"; ?>
 
-    <!-- ============================================
-         PAYMENT STATUS POLLING (M-Pesa ONLY — not Paybill)
-         ============================================ -->
     <script>
         document.addEventListener('DOMContentLoaded', function() {
-            // Only poll for M-Pesa orders (STK push). Paybill is manual.
-            <?php if ($order && $order['payment_method'] === 'mpesa' && $order['payment_status'] === 'awaiting_payment'): ?>
+            <?php if ($order && ($order['payment_method'] ?? '') === 'mpesa' && ($order['payment_status'] ?? '') === 'awaiting_payment'): ?>
             const payStatusEl   = document.getElementById('payStatus');
             const payCountdown  = document.getElementById('payCountdown');
-            const orderId       = <?php echo (int)$order['id']; ?>;
+            const orderId       = <?php echo json_encode((string)$order['_id']); ?>;
 
             let pollCount = 0;
             const maxPolls = 40;
@@ -806,7 +615,7 @@ $page_title = 'Order Confirmed';
                 const mpesaCard = document.getElementById('mpesaCard');
                 if (mpesaCard) {
                     mpesaCard.className = 'oc-status-card cod';
-                    mpesaCard.innerHTML = '<i class="fas fa-check-circle"></i><div><strong>Payment Confirmed</strong>We have received your payment of <strong>Ksh ' + <?php echo json_encode(number_format($order['total'], 0)); ?> + '</strong>. Your order is now being processed.</div>';
+                    mpesaCard.innerHTML = '<i class="fas fa-check-circle"></i><div><strong>Payment Confirmed</strong>We have received your payment of <strong>Ksh ' + <?php echo json_encode(number_format((float)($order['total'] ?? 0), 0)); ?> + '</strong>. Your order is now being processed.</div>';
                 }
 
                 if (!document.querySelector('.receipt-btn-row')) {
@@ -822,7 +631,7 @@ $page_title = 'Order Confirmed';
             function pollPayment() {
                 pollCount++;
 
-                fetch('check_payment_status.php?order_id=' + orderId + '&_=' + Date.now(), {
+                fetch('check_payment_status.php?order_id=' + encodeURIComponent(orderId) + '&_=' + Date.now(), {
                     credentials: 'same-origin',
                     cache: 'no-store'
                 })
@@ -868,18 +677,11 @@ $page_title = 'Order Confirmed';
 </html>
 
 <?php
-// ============================================
-// DEFERRED STK PUSH TRIGGER
-// Runs AFTER the page has been sent to the user.
-// Only fires for M-Pesa (not Paybill — that's manual).
-// ============================================
 if (function_exists('fastcgi_finish_request')) {
     fastcgi_finish_request();
 } else {
     ignore_user_abort(true);
-    if (ob_get_level() > 0) {
-        ob_end_clean();
-    }
+    if (ob_get_level() > 0) ob_end_clean();
     flush();
 }
 
@@ -890,7 +692,6 @@ if ($stk_needed && $stk_phone && $stk_order_id) {
         require_once 'includes/mpesa_service.php';
 
         if (!class_exists('MpesaService')) {
-            error_log('Deferred STK: MpesaService class not found');
             throw new Exception('MpesaService class missing');
         }
 
@@ -898,7 +699,6 @@ if ($stk_needed && $stk_phone && $stk_order_id) {
         $normalized = MpesaService::normalizePhone($stk_phone);
 
         if (!$normalized) {
-            error_log('Deferred STK: phone normalization failed for ' . $stk_phone);
             throw new Exception('Invalid phone');
         }
 
@@ -909,37 +709,35 @@ if ($stk_needed && $stk_phone && $stk_order_id) {
             'WittyMart Order'
         );
 
+        $ordersColl = $db->selectCollection('orders');
+
         if ($push && !empty($push['CheckoutRequestID'])) {
             try {
-                $upd = $pdo->prepare("
-                    UPDATE orders
-                    SET mpesa_checkout_id = ?,
-                        payment_reference = ?,
-                        updated_at        = NOW()
-                    WHERE id = ?
-                ");
-                $upd->execute([
-                    $push['CheckoutRequestID'],
-                    $push['CheckoutRequestID'],
-                    $stk_order_id
-                ]);
-
-                error_log("STK Push sent: {$push['CheckoutRequestID']} for order #{$stk_order_id} (rowsAffected={$upd->rowCount()})");
-            } catch (PDOException $e) {
+                $res = $ordersColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($stk_order_id)],
+                    ['$set' => [
+                        'mpesa_checkout_id' => $push['CheckoutRequestID'],
+                        'payment_reference' => $push['CheckoutRequestID'],
+                        'updated_at'        => new MongoDB\BSON\UTCDateTime(),
+                    ]]
+                );
+                error_log("STK Push sent: {$push['CheckoutRequestID']} for order #{$stk_order_id} (modified={$res->getModifiedCount()})");
+            } catch (Exception $e) {
                 error_log("Deferred STK: failed to save CheckoutRequestID for order #{$stk_order_id}: " . $e->getMessage());
             }
         } else {
             error_log("STK Push FAILED for order #{$stk_order_id}. Response=" . json_encode($push));
 
             try {
-                $pdo->prepare("
-                    UPDATE orders
-                    SET payment_status = 'failed',
-                        payment_failure_reason = 'STK push request failed',
-                        updated_at     = NOW()
-                    WHERE id = ?
-                ")->execute([$stk_order_id]);
-            } catch (PDOException $e) {
+                $ordersColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($stk_order_id)],
+                    ['$set' => [
+                        'payment_status'         => 'failed',
+                        'payment_failure_reason' => 'STK push request failed',
+                        'updated_at'             => new MongoDB\BSON\UTCDateTime(),
+                    ]]
+                );
+            } catch (Exception $e) {
                 error_log("Deferred STK: failed to mark order #{$stk_order_id} as failed: " . $e->getMessage());
             }
         }
