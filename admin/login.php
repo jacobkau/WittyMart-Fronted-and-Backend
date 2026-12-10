@@ -1,48 +1,6 @@
 <?php
+// Force absolute path to root config.php ONLY (bypass admin/includes/config.php)
 require_once __DIR__ . '/../includes/config.php';
-
-if (!function_exists('redirect')) {
-    function redirect($url) {
-        header('Location: ' . $url);
-        exit;
-    }
-}
-if (!function_exists('isLoggedIn')) {
-    function isLoggedIn() {
-        return isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
-    }
-}
-if (!function_exists('login')) {
-    function login($email, $password) {
-        global $db;
-        try {
-            $emailRegex = new MongoDB\BSON\Regex('^' . preg_quote($email, '/') . '$', 'i');
-            $user = $db->selectCollection('users')->findOne(['email' => $emailRegex]);
-            if ($user && password_verify($password, $user['password'] ?? '')) {
-                if (session_status() === PHP_SESSION_NONE) { session_start(); }
-                if (session_status() === PHP_SESSION_ACTIVE) { session_regenerate_id(true); }
-                $userId   = (string)$user['_id'];
-                $userRole = $user['role'] ?? (($user['is_admin'] ?? false) ? 'admin' : 'user');
-                $_SESSION['user_id']    = $userId;
-                $_SESSION['user_name']  = $user['name'] ?? '';
-                $_SESSION['user_email'] = $user['email'] ?? '';
-                $_SESSION['user_role']  = $userRole;
-                $_SESSION['is_admin']   = ($userRole === 'admin' || ($user['is_admin'] ?? false) === true);
-                $_SESSION['logged_in']  = true;
-                $_SESSION['login_time'] = time();
-                $db->selectCollection('users')->updateOne(
-                    ['_id' => $user['_id']],
-                    ['$set' => ['last_login' => new MongoDB\BSON\UTCDateTime()]]
-                );
-                return true;
-            }
-            return false;
-        } catch (Exception $e) {
-            error_log('Login error: ' . $e->getMessage());
-            return false;
-        }
-    }
-}
 
 if (isLoggedIn()) {
     redirect('dashboard.php');
@@ -51,8 +9,9 @@ if (isLoggedIn()) {
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $email    = $_POST['email'] ?? '';
+    $email    = sanitize($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
+
     if (empty($email) || empty($password)) {
         $error = 'Please fill in all fields';
     } elseif (login($email, $password)) {
