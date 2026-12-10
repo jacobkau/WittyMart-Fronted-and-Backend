@@ -1,105 +1,67 @@
 <?php
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 
-function getNotificationCounts($pdo) {
+function getNotificationCounts($db) {
     $notifications = [];
     $total = 0;
-    
+
     try {
- 
-        $query = "SELECT COUNT(*) as count FROM orders WHERE status = 'pending'";
-        $stmt = $pdo->query($query);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        $count = (int)$row['count'];
+        $count = $db->selectCollection('orders')->countDocuments(['status' => 'pending']);
         $notifications['orders'] = [
-            'count' => $count,
-            'icon' => 'fa-truck',
-            'color' => 'primary',
-            'label' => 'Pending Orders',
-            'link' => 'orders.php?status=pending',
-            'description' => 'Orders awaiting delivery'
+            'count' => $count, 'icon' => 'fa-truck', 'color' => 'primary',
+            'label' => 'Pending Orders', 'link' => 'orders.php?status=pending',
+            'description' => 'Orders awaiting delivery',
         ];
         $total += $count;
-        
-        
-        $query = "SELECT COUNT(*) as count FROM contact_us WHERE status = 'unread'";
-        $stmt = $pdo->query($query);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        $count = (int)$row['count'];
+
+        $count = $db->selectCollection('contact_us')->countDocuments(['status' => 'unread']);
         $notifications['contact'] = [
-            'count' => $count,
-            'icon' => 'fa-envelope',
-            'color' => 'info',
-            'label' => 'Contact Messages',
-            'link' => 'contact_messages.php?status=unread',
-            'description' => 'Unread contact form submissions'
+            'count' => $count, 'icon' => 'fa-envelope', 'color' => 'info',
+            'label' => 'Contact Messages', 'link' => 'contact_messages.php?status=unread',
+            'description' => 'Unread contact form submissions',
         ];
         $total += $count;
-        
-   
-        $query = "SELECT COUNT(*) as count FROM newsletter_subscribers WHERE status = 'pending'";
-        $stmt = $pdo->query($query);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        $count = (int)$row['count'];
+
+        $count = $db->selectCollection('newsletter_subscribers')->countDocuments(['status' => 'pending']);
         $notifications['newsletter'] = [
-            'count' => $count,
-            'icon' => 'fa-newspaper',
-            'color' => 'success',
-            'label' => 'Newsletter Subscribers',
-            'link' => 'newsletter.php?status=pending',
-            'description' => 'Pending subscription confirmations'
+            'count' => $count, 'icon' => 'fa-newspaper', 'color' => 'success',
+            'label' => 'Newsletter Subscribers', 'link' => 'newsletter.php?status=pending',
+            'description' => 'Pending subscription confirmations',
         ];
         $total += $count;
-        
-        
-        $query = "SELECT COUNT(*) as count FROM agent_chat_requests WHERE status = 'pending'";
-        $stmt = $pdo->query($query);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        $count = (int)$row['count'];
+
+        $count = $db->selectCollection('agent_chat_requests')->countDocuments(['status' => 'pending']);
         $notifications['agents'] = [
-            'count' => $count,
-            'icon' => 'fa-headset',
-            'color' => 'warning',
-            'label' => 'Agent Requests',
-            'link' => 'agent_requests.php?status=pending',
-            'description' => 'Chat requests from customers'
+            'count' => $count, 'icon' => 'fa-headset', 'color' => 'warning',
+            'label' => 'Agent Requests', 'link' => 'agent_requests.php?status=pending',
+            'description' => 'Chat requests from customers',
         ];
         $total += $count;
-        
-        $query = "SELECT COUNT(*) as count FROM activity_logs 
-                  WHERE action = 'failed_login' 
-                  AND created_at > NOW() - INTERVAL '24 hours'
-                  AND user_name = 'admin'";
-        $stmt = $pdo->query($query);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        $count = (int)$row['count'];
+
+        $since = new MongoDB\BSON\UTCDateTime((time() - 86400) * 1000);
+        $count = $db->selectCollection('activity_logs')->countDocuments([
+            'action'     => 'failed_login',
+            'created_at' => ['$gt' => $since],
+            'user_name'  => 'admin',
+        ]);
         $notifications['login_attempts'] = [
-            'count' => $count,
-            'icon' => 'fa-shield-alt',
-            'color' => 'danger',
-            'label' => 'Failed Logins',
-            'link' => 'activity_logs.php?action=failed_login',
-            'description' => 'Suspicious admin login attempts'
+            'count' => $count, 'icon' => 'fa-shield-alt', 'color' => 'danger',
+            'label' => 'Failed Logins', 'link' => 'activity_logs.php?action=failed_login',
+            'description' => 'Suspicious admin login attempts',
         ];
         $total += $count;
-        
-    } catch (PDOException $e) {
-        error_log("Notification error: " . $e->getMessage());
+    } catch (Exception $e) {
+        error_log('Notification error: ' . $e->getMessage());
     }
-    
-    return [
-        'total' => $total,
-        'items' => $notifications
-    ];
+
+    return ['total' => $total, 'items' => $notifications];
 }
 
-
-$notifData = getNotificationCounts($pdo);
-$user_name = $_SESSION['user_name'] ?? 'Administrator';
-$user_role = $_SESSION['user_role'] ?? 'admin';
+$notifData  = getNotificationCounts($db);
+$user_name  = $_SESSION['user_name'] ?? 'Administrator';
+$user_role  = $_SESSION['user_role'] ?? 'admin';
 $user_avatar = $_SESSION['user_avatar'] ?? 'default.jpg';
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -118,10 +80,7 @@ $user_avatar = $_SESSION['user_avatar'] ?? 'default.jpg';
         </h1>
     </div>
 
-    <!-- Right: Notifications & User -->
     <div class="nh-header-right">
-        
-        <!-- ===== NOTIFICATIONS DROPDOWN ===== -->
         <div class="nh-notif-dropdown">
             <button class="nh-notif-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
                 <i class="fas fa-bell nh-notif-icon"></i>
@@ -129,24 +88,20 @@ $user_avatar = $_SESSION['user_avatar'] ?? 'default.jpg';
                     <span class="nh-notif-badge"><?= $notifData['total'] ?></span>
                 <?php endif; ?>
             </button>
-            
+
             <ul class="dropdown-menu nh-notif-menu dropdown-menu-end">
-                <!-- Header -->
                 <li class="nh-notif-header">
-                    <span class="nh-notif-title">
-                        <i class="fas fa-bell"></i> Notifications
-                    </span>
+                    <span class="nh-notif-title"><i class="fas fa-bell"></i> Notifications</span>
                     <a href="notifications.php" class="nh-notif-view-all">
                         View All <i class="fas fa-arrow-right"></i>
                     </a>
                 </li>
-                
+
                 <li><hr class="dropdown-divider"></li>
-                
-                <!-- Notification Items -->
-                <?php 
+
+                <?php
                 $hasNotifications = false;
-                foreach ($notifData['items'] as $key => $item): 
+                foreach ($notifData['items'] as $key => $item):
                     if ($item['count'] > 0):
                         $hasNotifications = true;
                 ?>
@@ -159,22 +114,17 @@ $user_avatar = $_SESSION['user_avatar'] ?? 'default.jpg';
                                 <span class="nh-notif-label"><?= $item['label'] ?></span>
                                 <span class="nh-notif-desc"><?= $item['description'] ?></span>
                                 <span class="nh-notif-count">
-                                    <span class="badge bg-<?= $item['color'] ?>">
-                                        <?= $item['count'] ?> new
-                                    </span>
+                                    <span class="badge bg-<?= $item['color'] ?>"><?= $item['count'] ?> new</span>
                                 </span>
                             </div>
-                            <span class="nh-notif-arrow">
-                                <i class="fas fa-chevron-right"></i>
-                            </span>
+                            <span class="nh-notif-arrow"><i class="fas fa-chevron-right"></i></span>
                         </a>
                     </li>
-                <?php 
+                <?php
                     endif;
-                endforeach; 
+                endforeach;
                 ?>
-                
-                <!-- Empty State -->
+
                 <?php if (!$hasNotifications): ?>
                     <li class="nh-notif-empty">
                         <i class="fas fa-check-circle"></i>
@@ -185,44 +135,28 @@ $user_avatar = $_SESSION['user_avatar'] ?? 'default.jpg';
             </ul>
         </div>
 
-        <!-- ===== USER PROFILE ===== -->
         <div class="nh-user-dropdown">
             <a href="#" class="nh-user-profile" data-bs-toggle="dropdown" aria-expanded="false">
                 <div class="nh-user-avatar">
-                    <img src="images/<?= htmlspecialchars($user_avatar) ?>" 
-                         alt="Profile" 
+                    <img src="images/<?= htmlspecialchars($user_avatar) ?>"
+                         alt="Profile"
                          onerror="this.src='images/default.jpg'">
                     <span class="nh-user-status online"></span>
                 </div>
                 <div class="nh-user-info">
-                    <span class="nh-user-name">
-                        <?= htmlspecialchars($user_name) ?>
-                    </span>
+                    <span class="nh-user-name"><?= htmlspecialchars($user_name) ?></span>
                     <span class="nh-user-role">
-                        <i class="fas fa-user-shield"></i> 
+                        <i class="fas fa-user-shield"></i>
                         <?= ucfirst(htmlspecialchars($user_role)) ?>
                     </span>
                 </div>
                 <i class="fas fa-chevron-down nh-user-chevron"></i>
             </a>
-            
-            <!-- User Dropdown Menu -->
+
             <ul class="dropdown-menu nh-user-menu dropdown-menu-end">
-                <li>
-                    <a class="dropdown-item" href="profile.php">
-                        <i class="fas fa-user"></i> My Profile
-                    </a>
-                </li>
-                 <li>
-                    <a class="dropdown-item" href="slider.php">
-                        <i class="fa-solid fa-sliders"></i> Slider
-                    </a>
-                </li>
-                <li>
-                    <a class="dropdown-item" href="settings.php">
-                        <i class="fas fa-cog"></i> Settings
-                    </a>
-                </li>
+                <li><a class="dropdown-item" href="profile.php"><i class="fas fa-user"></i> My Profile</a></li>
+                <li><a class="dropdown-item" href="slider.php"><i class="fa-solid fa-sliders"></i> Slider</a></li>
+                <li><a class="dropdown-item" href="settings.php"><i class="fas fa-cog"></i> Settings</a></li>
                 <li>
                     <a class="dropdown-item" href="notifications.php">
                         <i class="fas fa-bell"></i> Notifications
@@ -232,11 +166,7 @@ $user_avatar = $_SESSION['user_avatar'] ?? 'default.jpg';
                     </a>
                 </li>
                 <li><hr class="dropdown-divider"></li>
-                <li>
-                    <a class="dropdown-item text-danger" href="logout.php">
-                        <i class="fas fa-sign-out-alt"></i> Logout
-                    </a>
-                </li>
+                <li><a class="dropdown-item text-danger" href="logout.php"><i class="fas fa-sign-out-alt"></i> Logout</a></li>
             </ul>
         </div>
     </div>
