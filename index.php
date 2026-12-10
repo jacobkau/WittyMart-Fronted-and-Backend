@@ -9,16 +9,6 @@ if (!isset($db)) {
 $isLoggedIn = isset($_SESSION['user_id']);
 $userName   = $_SESSION['user_name'] ?? '';
 
-function mongoPrice($v) {
-    if ($v instanceof MongoDB\BSON\Decimal128) return (float)$v->__toString();
-    return (float)($v ?? 0);
-}
-
-function mongoStrId($doc) {
-    if (is_array($doc) && isset($doc['_id'])) return (string)$doc['_id'];
-    if (is_object($doc) && isset($doc->_id)) return (string)$doc->_id;
-    return '';
-}
 
 $slider_images = [];
 try {
