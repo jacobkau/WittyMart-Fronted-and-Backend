@@ -12,9 +12,8 @@ $user_id   = $_SESSION['user_id'];
 $user_name = $_SESSION['user_name'] ?? '';
 $user      = getCurrentUser();
 
-$cartItems = [];
-$total     = 0;
-$error     = '';
+$cartItems   = [];
+$total       = 0;
 $order_error = '';
 
 $PAYBILL_NUMBER = '247247';
@@ -44,7 +43,7 @@ try {
 
         $cartItems[] = [
             'cart_id'    => (string)$c['_id'],
-            'product_id' => $c['product_id'],
+            'product_id' => (string)$c['product_id'],
             'quantity'   => $qty,
             'name'       => $p['name'] ?? '',
             'price'      => $price,
@@ -56,7 +55,6 @@ try {
     }
 } catch (Exception $e) {
     error_log('Cart error: ' . $e->getMessage());
-    $error = 'Could not load cart items.';
 }
 
 if (empty($cartItems)) {
@@ -131,9 +129,10 @@ $transportFee = $isPickup ? 0 : countyTransportFee($selectedAddress['county']);
 $grandTotal   = $totalAfterDiscount + $transportFee;
 
 // ============================================
-// HANDLE ORDER SUBMISSION
+// HANDLE ORDER SUBMISSION (MongoDB transaction)
 // ============================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['place_order'])) {
+    $session = null;
     try {
         $payment_method  = sanitize($_POST['payment_method'] ?? '');
         $post_address_id = $_POST['address_id'] ?? '';
@@ -155,175 +154,170 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['place_order'])) {
         } elseif ($payment_method === 'mpesa' && empty($mpesa_phone)) {
             $order_error = 'Please enter the M-Pesa phone number.';
         } else {
-            if ($payment_method === 'mpesa' || $payment_method === 'paybill') {
-                $payment_status = 'awaiting_payment';
+            $payment_status = ($payment_method === 'mpesa' || $payment_method === 'paybill')
+                ? 'awaiting_payment'
+                : 'pending';
+
+            if ($isPickupPost) {
+                $shipping_fee          = 0;
+                $shipping_address      = 'WittyMart Headquarters, Nairobi CBD (Office Pickup)';
+                $shipping_city         = 'Nairobi';
+                $delivery_county       = '__PICKUP__';
+                $delivery_phone        = $user['phone'] ?? '';
+                $delivery_recipient    = $user_name ?: 'Customer';
+                $address_id            = null;
+                $delivery_instructions = 'Office Pickup — customer will collect at WittyMart HQ, Nairobi CBD.';
             } else {
-                $payment_status = 'pending';
+                $transportFee      = countyTransportFee($validAddress['county']);
+                $shipping_fee      = $transportFee;
+                $shipping_address  = trim(
+                    $validAddress['address_line'] . ', ' .
+                    $validAddress['county'] .
+                    (!empty($validAddress['city']) ? ', ' . $validAddress['city'] : '')
+                );
+                $shipping_city     = $validAddress['city'] ?? '';
+                $delivery_county   = $validAddress['county'];
+                $delivery_phone    = $validAddress['phone'];
+                $delivery_recipient = $validAddress['recipient_name'];
+                $address_id        = $validAddress['id'];
+                $delivery_instructions = $validAddress['delivery_instructions'] ?? '';
             }
 
-            // Optimistic stock check
-            $stock_error = false;
+            $order_total = $totalAfterDiscount + $shipping_fee;
+
+            $ordersColl    = $db->selectCollection('orders');
+            $productsColl  = $db->selectCollection('products');
+            $itemsColl     = $db->selectCollection('order_items');
+            $cartColl      = $db->selectCollection('cart');
+            $couponsColl   = $db->selectCollection('coupons');
+            $usagesColl    = $db->selectCollection('coupon_usages');
+
+            // Unique order number (outside tx is fine; collision retried below)
+            $order_number = null;
+            for ($i = 0; $i < 5; $i++) {
+                $candidate = 'ORD-' . date('Ymd') . '-' . str_pad(random_int(1, 99999), 5, '0', STR_PAD_LEFT);
+                if (!$ordersColl->findOne(['order_number' => $candidate])) {
+                    $order_number = $candidate; break;
+                }
+            }
+            if (!$order_number) throw new Exception('Order number generation failed.');
+
+            $paybill_number  = null;
+            $paybill_account = null;
+            if ($payment_method === 'paybill') {
+                $paybill_number  = $PAYBILL_NUMBER;
+                $paybill_account = $order_number;
+            }
+
+            $session = $client->startSession();
+            $session->startTransaction([
+                'readConcern'  => new MongoDB\Driver\ReadConcern('snapshot'),
+                'writeConcern' => new MongoDB\Driver\WriteConcern(MongoDB\Driver\WriteConcern::MAJORITY),
+            ]);
+
+            // Insert order
+            $orderResult = $ordersColl->insertOne([
+                'user_id'               => $user_id,
+                'order_number'          => $order_number,
+                'total'                 => (float)$order_total,
+                'shipping_fee'          => (float)$shipping_fee,
+                'status'                => 'pending',
+                'payment_method'        => $payment_method,
+                'payment_status'        => $payment_status,
+                'shipping_address'      => $shipping_address,
+                'shipping_city'         => $shipping_city,
+                'delivery_instructions' => $delivery_instructions,
+                'delivery_county'       => $delivery_county,
+                'delivery_phone'        => $delivery_phone,
+                'delivery_recipient'    => $delivery_recipient,
+                'address_id'            => $address_id,
+                'mpesa_phone'           => $mpesa_phone ?: null,
+                'coupon_code'           => $couponCode ?: null,
+                'coupon_discount'       => $discount > 0 ? (float)$discount : null,
+                'paybill_number'        => $paybill_number,
+                'paybill_account'       => $paybill_account,
+                'created_at'            => new MongoDB\BSON\UTCDateTime(),
+            ], ['session' => $session]);
+
+            $order_id = (string)$orderResult->getInsertedId();
+
+            // Items + stock decrement (all in session)
+            $orderItemsBatch = [];
             foreach ($cartItems as $item) {
-                $p = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($item['product_id'])]);
-                if (!$p || (int)($p['stock'] ?? 0) < $item['quantity']) {
-                    $name = $p['name'] ?? $item['name'];
-                    $order_error = "Product '{$name}' has insufficient stock.";
-                    $stock_error = true;
-                    break;
+                $item_total = $item['price'] * $item['quantity'];
+                $orderItemsBatch[] = [
+                    'order_id'     => $order_id,
+                    'product_id'   => $item['product_id'],
+                    'product_name' => $item['name'],
+                    'quantity'     => (int)$item['quantity'],
+                    'price'        => (float)$item['price'],
+                    'total'        => (float)$item_total,
+                ];
+
+                $decr = $productsColl->updateOne(
+                    [
+                        '_id'   => new MongoDB\BSON\ObjectId($item['product_id']),
+                        'stock' => ['$gte' => (int)$item['quantity']],
+                    ],
+                    ['$inc' => ['stock' => -(int)$item['quantity']]],
+                    ['session' => $session]
+                );
+                if ($decr->getModifiedCount() === 0) {
+                    throw new Exception("Product '{$item['name']}' has insufficient stock.");
                 }
             }
 
-            if ($stock_error) {
-                // nothing to roll back
-            } else {
-                if ($isPickupPost) {
-                    $shipping_fee          = 0;
-                    $shipping_address      = 'WittyMart Headquarters, Nairobi CBD (Office Pickup)';
-                    $shipping_city         = 'Nairobi';
-                    $delivery_county       = '__PICKUP__';
-                    $delivery_phone        = $user['phone'] ?? '';
-                    $delivery_recipient    = $user_name ?: 'Customer';
-                    $address_id            = null;
-                    $delivery_instructions = 'Office Pickup — customer will collect at WittyMart HQ, Nairobi CBD.';
-                } else {
-                    $transportFee      = countyTransportFee($validAddress['county']);
-                    $shipping_fee      = $transportFee;
-                    $shipping_address  = trim(
-                        $validAddress['address_line'] . ', ' .
-                        $validAddress['county'] .
-                        (!empty($validAddress['city']) ? ', ' . $validAddress['city'] : '')
-                    );
-                    $shipping_city     = $validAddress['city'] ?? '';
-                    $delivery_county   = $validAddress['county'];
-                    $delivery_phone    = $validAddress['phone'];
-                    $delivery_recipient = $validAddress['recipient_name'];
-                    $address_id        = $validAddress['id'];
-                    $delivery_instructions = $validAddress['delivery_instructions'] ?? '';
-                }
-
-                $order_total = $totalAfterDiscount + $shipping_fee;
-
-                // Unique order number
-                $ordersColl = $db->selectCollection('orders');
-                $order_number = null;
-                for ($i = 0; $i < 5; $i++) {
-                    $candidate = 'ORD-' . date('Ymd') . '-' . str_pad(random_int(1, 99999), 5, '0', STR_PAD_LEFT);
-                    if (!$ordersColl->findOne(['order_number' => $candidate])) {
-                        $order_number = $candidate; break;
-                    }
-                }
-                if (!$order_number) throw new Exception('Order number generation failed.');
-
-                $paybill_number  = null;
-                $paybill_account = null;
-                if ($payment_method === 'paybill') {
-                    $paybill_number  = $PAYBILL_NUMBER;
-                    $paybill_account = $order_number;
-                }
-
-                $result = $ordersColl->insertOne([
-                    'user_id'               => $user_id,
-                    'order_number'          => $order_number,
-                    'total'                 => (float)$order_total,
-                    'shipping_fee'          => (float)$shipping_fee,
-                    'status'                => 'pending',
-                    'payment_method'        => $payment_method,
-                    'payment_status'        => $payment_status,
-                    'shipping_address'      => $shipping_address,
-                    'shipping_city'         => $shipping_city,
-                    'delivery_instructions' => $delivery_instructions,
-                    'delivery_county'       => $delivery_county,
-                    'delivery_phone'        => $delivery_phone,
-                    'delivery_recipient'    => $delivery_recipient,
-                    'address_id'            => $address_id,
-                    'mpesa_phone'           => $mpesa_phone ?: null,
-                    'coupon_code'           => $couponCode ?: null,
-                    'coupon_discount'       => $discount > 0 ? (float)$discount : null,
-                    'paybill_number'        => $paybill_number,
-                    'paybill_account'       => $paybill_account,
-                    'created_at'            => new MongoDB\BSON\UTCDateTime(),
-                ]);
-                $order_id = (string)$result->getInsertedId();
-
-                // Order items + decrement stock
-                $itemsColl = $db->selectCollection('order_items');
-                $orderItemsBatch = [];
-                foreach ($cartItems as $item) {
-                    $item_total = $item['price'] * $item['quantity'];
-                    $orderItemsBatch[] = [
-                        'order_id'     => $order_id,
-                        'product_id'   => $item['product_id'],
-                        'product_name' => $item['name'],
-                        'quantity'     => (int)$item['quantity'],
-                        'price'        => (float)$item['price'],
-                        'total'        => (float)$item_total,
-                    ];
-
-                    // Conditional decrement — only succeeds if stock is still sufficient
-                    $decr = $productsColl->updateOne(
-                        [
-                            '_id'   => new MongoDB\BSON\ObjectId($item['product_id']),
-                            'stock' => ['$gte' => (int)$item['quantity']],
-                        ],
-                        ['$inc' => ['stock' => -(int)$item['quantity']]]
-                    );
-                    if ($decr->getModifiedCount() === 0) {
-                        throw new Exception("Stock changed for '{$item['name']}'.");
-                    }
-                }
-                if (!empty($orderItemsBatch)) {
-                    $itemsColl->insertMany($orderItemsBatch);
-                }
-
-                // Coupon usage
-                if (!empty($_SESSION['coupon']['id'])) {
-                    $couponId    = $_SESSION['coupon']['id'];
-                    $discountAmt = (float)($_SESSION['coupon']['discount'] ?? 0);
-
-                    try {
-                        $db->selectCollection('coupons')->updateOne(
-                            ['_id' => new MongoDB\BSON\ObjectId($couponId)],
-                            ['$inc' => ['used_count' => 1]]
-                        );
-                    } catch (Exception $e) {
-                        error_log('Coupon increment failed: ' . $e->getMessage());
-                    }
-
-                    try {
-                        $db->selectCollection('coupon_usages')->insertOne([
-                            'coupon_id'       => $couponId,
-                            'user_id'         => $user_id,
-                            'order_id'        => $order_id,
-                            'discount_amount' => $discountAmt,
-                            'used_at'         => new MongoDB\BSON\UTCDateTime(),
-                        ]);
-                    } catch (Exception $e) {
-                        error_log('Coupon usage log failed: ' . $e->getMessage());
-                    }
-                }
-
-                // Clear cart
-                $db->selectCollection('cart')->deleteMany(['user_id' => $user_id]);
-
-                logActivity('order_placed', 'Order #' . $order_number, $user_id, $user_name);
-
-                $stk_needed = ($payment_method === 'mpesa') && !empty($mpesa_phone);
-
-                $_SESSION['order_success'] = true;
-                $_SESSION['order_number']  = $order_number;
-                $_SESSION['order_id']      = $order_id;
-                $_SESSION['stk_needed']    = $stk_needed;
-                $_SESSION['stk_phone']     = $mpesa_phone;
-                $_SESSION['stk_amount']    = $order_total;
-                $_SESSION['stk_reference'] = 'ORD' . $order_id;
-
-                unset($_SESSION['selected_address_id'], $_SESSION['coupon'], $_SESSION['delivery']);
-
-                header('Location: order_confirmation.php');
-                exit();
+            if (!empty($orderItemsBatch)) {
+                $itemsColl->insertMany($orderItemsBatch, ['session' => $session]);
             }
+
+            // Coupon usage
+            if (!empty($_SESSION['coupon']['id'])) {
+                $couponId    = $_SESSION['coupon']['id'];
+                $discountAmt = (float)($_SESSION['coupon']['discount'] ?? 0);
+
+                $couponsColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($couponId)],
+                    ['$inc' => ['used_count' => 1]],
+                    ['session' => $session]
+                );
+
+                $usagesColl->insertOne([
+                    'coupon_id'       => $couponId,
+                    'user_id'         => $user_id,
+                    'order_id'        => $order_id,
+                    'discount_amount' => $discountAmt,
+                    'used_at'         => new MongoDB\BSON\UTCDateTime(),
+                ], ['session' => $session]);
+            }
+
+            // Clear cart
+            $cartColl->deleteMany(['user_id' => $user_id], ['session' => $session]);
+
+            $session->commitTransaction();
+            $session->endSession();
+            $session = null;
+
+            logActivity('order_placed', 'Order #' . $order_number, $user_id, $user_name);
+
+            $_SESSION['order_success'] = true;
+            $_SESSION['order_number']  = $order_number;
+            $_SESSION['order_id']      = $order_id;
+            $_SESSION['stk_needed']    = ($payment_method === 'mpesa') && !empty($mpesa_phone);
+            $_SESSION['stk_phone']     = $mpesa_phone;
+            $_SESSION['stk_amount']    = $order_total;
+            $_SESSION['stk_reference'] = 'ORD' . $order_id;
+
+            unset($_SESSION['selected_address_id'], $_SESSION['coupon'], $_SESSION['delivery']);
+
+            header('Location: order_confirmation.php');
+            exit();
         }
     } catch (Exception $e) {
+        if ($session) {
+            try { $session->abortTransaction(); } catch (Exception $inner) {}
+            try { $session->endSession(); } catch (Exception $inner) {}
+        }
         error_log('Checkout error: ' . $e->getMessage());
         $order_error = 'An error occurred while processing your order. Please try again.';
     }
@@ -609,8 +603,6 @@ $page_title = 'Checkout';
             let loadingText = 'Placing order…';
             if (method === 'mpesa') {
                 loadingText = 'Sending M-Pesa prompt…';
-            } else if (method === 'paybill') {
-                loadingText = 'Placing order…';
             }
 
             setTimeout(function() {
