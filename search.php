@@ -70,7 +70,7 @@ if ($has_search) {
             ]];
         }
         if ($category !== '') {
-            $and[] = ['category_id' => (string)$category];
+            $and[] = ['category_id' => (int)$category]; // CAST TO INT
         }
         if ($min_price) {
             $and[] = ['price' => ['$gte' => $min_price]];
@@ -98,7 +98,7 @@ if ($has_search) {
             $cid = (string)($p['category_id'] ?? '');
             if ($cid !== '' && !isset($catNames[$cid])) {
                 try {
-                    $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
+                    $cat = $catsColl->findOne(['id' => (int)$cid]); // Look up by integer ID
                     $catNames[$cid] = $cat['name'] ?? 'Uncategorized';
                 } catch (Exception $e) {
                     $catNames[$cid] = 'Uncategorized';
@@ -145,7 +145,7 @@ try {
     $cursor = $db->selectCollection('categories')->find([], ['sort' => ['name' => 1]]);
     foreach ($cursor as $c) {
         $cArr = (array)$c;
-        $cArr['id'] = (string)$c['_id'];
+        $cArr['id'] = (string)$c['id']; // Use integer ID as string for the form select
         $categories[] = $cArr;
     }
 } catch (Exception $e) {
