@@ -26,7 +26,7 @@ RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
     gd
 
 # Install the MongoDB PHP extension (required by mongodb/mongodb)
-RUN pecl install mongodb-1.20.0 \
+RUN pecl install mongodb-1.21.5 \
     && docker-php-ext-enable mongodb
 
 # Verify the extension is loaded (fails the build early if something is wrong)
