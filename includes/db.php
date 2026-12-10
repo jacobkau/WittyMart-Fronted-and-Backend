@@ -4,10 +4,11 @@ require_once 'config.php';
 
 class Database {
     private static $instance = null;
-    private $pdo;
+    private $db;
     
     private function __construct() {
-        $this->pdo = getDB();
+        global $db;
+        $this->db = $db;
     }
     
     public static function getInstance() {
@@ -17,120 +18,194 @@ class Database {
         return self::$instance;
     }
     
-    public function getPDO() {
-        return $this->pdo;
+    public function getDB() {
+        return $this->db;
     }
     
-    // Product methods
     public function getProducts($limit = null) {
-        $sql = "SELECT * FROM products ORDER BY created_at DESC";
+        $options = ['sort' => ['created_at' => -1]];
         if ($limit) {
-            $sql .= " LIMIT " . intval($limit);
+            $options['limit'] = (int)$limit;
         }
-        $stmt = $this->pdo->query($sql);
-        return $stmt->fetchAll();
+        $collection = $this->db->selectCollection('products');
+        $cursor = $collection->find([], $options);
+        
+        $products = $cursor->toArray();
+        foreach ($products as &$product) {
+            $product['id'] = (string)$product['_id'];
+        }
+        return $products;
     }
     
     public function getProduct($id) {
-        $stmt = $this->pdo->prepare("SELECT * FROM products WHERE id = ?");
-        $stmt->execute([$id]);
-        return $stmt->fetch();
+        $collection = $this->db->selectCollection('products');
+        try {
+            $product = $collection->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+            if ($product) {
+                $product['id'] = (string)$product['_id'];
+                return $product;
+            }
+            return null;
+        } catch (Exception $e) {
+            return null;
+        }
     }
     
     public function addProduct($data) {
-        $sql = "INSERT INTO products (name, description, price, image, category_id, stock) 
-                VALUES (?, ?, ?, ?, ?, ?)";
-        $stmt = $this->pdo->prepare($sql);
-        return $stmt->execute([
-            $data['name'],
-            $data['description'],
-            $data['price'],
-            $data['image'],
-            $data['category_id'],
-            $data['stock']
-        ]);
+        $collection = $this->db->selectCollection('products');
+        try {
+            $result = $collection->insertOne([
+                'name' => $data['name'],
+                'description' => $data['description'],
+                'price' => (float)$data['price'],
+                'image' => $data['image'],
+                'category_id' => $data['category_id'],
+                'stock' => (int)$data['stock'],
+                'created_at' => new MongoDB\BSON\UTCDateTime()
+            ]);
+            return $result->getInsertedCount() > 0;
+        } catch (Exception $e) {
+            return false;
+        }
     }
     
     public function updateProduct($id, $data) {
-        $sql = "UPDATE products SET name=?, description=?, price=?, image=?, category_id=?, stock=? 
-                WHERE id=?";
-        $stmt = $this->pdo->prepare($sql);
-        return $stmt->execute([
-            $data['name'],
-            $data['description'],
-            $data['price'],
-            $data['image'],
-            $data['category_id'],
-            $data['stock'],
-            $id
-        ]);
+        $collection = $this->db->selectCollection('products');
+        try {
+            $result = $collection->updateOne(
+                ['_id' => new MongoDB\BSON\ObjectId($id)],
+                ['$set' => [
+                    'name' => $data['name'],
+                    'description' => $data['description'],
+                    'price' => (float)$data['price'],
+                    'image' => $data['image'],
+                    'category_id' => $data['category_id'],
+                    'stock' => (int)$data['stock'],
+                    'updated_at' => new MongoDB\BSON\UTCDateTime()
+                ]]
+            );
+            return $result->getModifiedCount() > 0 || $result->getMatchedCount() > 0;
+        } catch (Exception $e) {
+            return false;
+        }
     }
     
     public function deleteProduct($id) {
-        $stmt = $this->pdo->prepare("DELETE FROM products WHERE id = ?");
-        return $stmt->execute([$id]);
+        $collection = $this->db->selectCollection('products');
+        try {
+            $result = $collection->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+            return $result->getDeletedCount() > 0;
+        } catch (Exception $e) {
+            return false;
+        }
     }
     
-    // Order methods
     public function getOrders() {
-        $stmt = $this->pdo->query("SELECT o.*, u.name as customer_name 
-                                   FROM orders o 
-                                   LEFT JOIN users u ON o.user_id = u.id 
-                                   ORDER BY o.created_at DESC");
-        return $stmt->fetchAll();
+        $ordersCollection = $this->db->selectCollection('orders');
+        $usersCollection = $this->db->selectCollection('users');
+        
+        $cursor = $ordersCollection->find([], ['sort' => ['created_at' => -1]]);
+        $orders = $cursor->toArray();
+        
+        foreach ($orders as &$order) {
+            if (isset($order['user_id'])) {
+                try {
+                    $user = $usersCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($order['user_id'])]);
+                    $order['customer_name'] = $user ? $user['name'] : 'Unknown';
+                } catch (Exception $e) {
+                    $order['customer_name'] = 'Unknown';
+                }
+            } else {
+                $order['customer_name'] = 'Guest';
+            }
+            $order['id'] = (string)$order['_id'];
+        }
+        return $orders;
     }
     
     public function getOrder($id) {
-        $stmt = $this->pdo->prepare("SELECT o.*, u.name as customer_name 
-                                     FROM orders o 
-                                     LEFT JOIN users u ON o.user_id = u.id 
-                                     WHERE o.id = ?");
-        $stmt->execute([$id]);
-        return $stmt->fetch();
+        $ordersCollection = $this->db->selectCollection('orders');
+        $usersCollection = $this->db->selectCollection('users');
+        
+        try {
+            $order = $ordersCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+            if ($order) {
+                if (isset($order['user_id'])) {
+                    try {
+                        $user = $usersCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($order['user_id'])]);
+                        $order['customer_name'] = $user ? $user['name'] : 'Unknown';
+                    } catch (Exception $e) {
+                        $order['customer_name'] = 'Unknown';
+                    }
+                }
+                $order['id'] = (string)$order['_id'];
+                return $order;
+            }
+            return null;
+        } catch (Exception $e) {
+            return null;
+        }
     }
     
     public function updateOrderStatus($id, $status) {
-        $stmt = $this->pdo->prepare("UPDATE orders SET status = ? WHERE id = ?");
-        return $stmt->execute([$status, $id]);
+        $collection = $this->db->selectCollection('orders');
+        try {
+            $result = $collection->updateOne(
+                ['_id' => new MongoDB\BSON\ObjectId($id)],
+                ['$set' => ['status' => $status, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+            );
+            return $result->getModifiedCount() > 0 || $result->getMatchedCount() > 0;
+        } catch (Exception $e) {
+            return false;
+        }
     }
     
-    // User methods
     public function authenticateUser($email, $password) {
-        $stmt = $this->pdo->prepare("SELECT * FROM users WHERE email = ?");
-        $stmt->execute([$email]);
-        $user = $stmt->fetch();
-        
-        if ($user && password_verify($password, $user['password'])) {
-            return $user;
+        $collection = $this->db->selectCollection('users');
+        try {
+            $user = $collection->findOne(['email' => new MongoDB\BSON\Regex('^' . preg_quote($email) . '$', 'i')]);
+            
+            if ($user && password_verify($password, $user['password'])) {
+                $user['id'] = (string)$user['_id'];
+                return $user;
+            }
+            return false;
+        } catch (Exception $e) {
+            return false;
         }
-        return false;
     }
     
     public function getUsers() {
-        $stmt = $this->pdo->query("SELECT * FROM users ORDER BY created_at DESC");
-        return $stmt->fetchAll();
+        $collection = $this->db->selectCollection('users');
+        $cursor = $collection->find([], ['sort' => ['created_at' => -1]]);
+        
+        $users = $cursor->toArray();
+        foreach ($users as &$user) {
+            $user['id'] = (string)$user['_id'];
+        }
+        return $users;
     }
     
-    // Statistics
     public function getStats() {
         $stats = [];
         
-        // Total products
-        $stmt = $this->pdo->query("SELECT COUNT(*) as count FROM products");
-        $stats['products'] = $stmt->fetch()['count'];
+        $productsCollection = $this->db->selectCollection('products');
+        $stats['products'] = $productsCollection->countDocuments();
         
-        // Total orders
-        $stmt = $this->pdo->query("SELECT COUNT(*) as count FROM orders");
-        $stats['orders'] = $stmt->fetch()['count'];
+        $ordersCollection = $this->db->selectCollection('orders');
+        $stats['orders'] = $ordersCollection->countDocuments();
         
-        // Total revenue
-        $stmt = $this->pdo->query("SELECT SUM(total) as total FROM orders WHERE status != 'cancelled'");
-        $stats['revenue'] = $stmt->fetch()['total'] ?? 0;
+        $revenuePipeline = [
+            ['$match' => ['status' => ['$ne' => 'cancelled']]],
+            ['$group' => ['_id' => null, 'total' => ['$sum' => '$total']]]
+        ];
+        $revenueResult = $ordersCollection->aggregate($revenuePipeline)->toArray();
+        $stats['revenue'] = isset($revenueResult[0]) ? $revenueResult[0]['total'] : 0;
         
-        // Total customers
-        $stmt = $this->pdo->query("SELECT COUNT(*) as count FROM users WHERE role = 'user'");
-        $stats['customers'] = $stmt->fetch()['count'];
+        $usersCollection = $this->db->selectCollection('users');
+        $stats['customers'] = $usersCollection->countDocuments(['role' => 'user']);
         
         return $stats;
     }
 }
+?>
