@@ -1,13 +1,13 @@
 <?php
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-// Handle actions
+$suppliersColl = $db->selectCollection('suppliers');
+$productsColl  = $db->selectCollection('products');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
 
@@ -28,25 +28,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     break;
                 }
 
-                $slug = trim(strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $name)), '-');
+                $slug = generateSlug($name);
 
-                $stmt = $pdo->prepare("
-                    INSERT INTO suppliers (name, slug, contact_person, email, phone, address, notes, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ");
-                $stmt->execute([$name, $slug, $contact_person, $email, $phone, $address, $notes, $status]);
+                $suppliersColl->insertOne([
+                    'name'           => $name,
+                    'slug'           => $slug,
+                    'contact_person' => $contact_person,
+                    'email'          => $email,
+                    'phone'          => $phone,
+                    'address'        => $address,
+                    'notes'          => $notes,
+                    'status'         => $status,
+                    'created_at'     => new MongoDB\BSON\UTCDateTime(),
+                ]);
 
-                if (function_exists('logActivity')) {
-                    logActivity('add_supplier', 'Added supplier: ' . $name,
-                        $_SESSION['user_id'], $_SESSION['user_name']);
-                }
+                logActivity('add_supplier', 'Added supplier: ' . $name, $_SESSION['user_id'], $_SESSION['user_name']);
 
-                $message = 'Supplier added successfully!';
+                $message     = 'Supplier added successfully!';
                 $messageType = 'success';
                 break;
 
             case 'edit':
-                $id             = intval($_POST['id'] ?? 0);
+                $id             = trim($_POST['id'] ?? '');
                 $name           = sanitize($_POST['name'] ?? '');
                 $contact_person = sanitize($_POST['contact_person'] ?? '');
                 $email          = sanitize($_POST['email'] ?? '');
@@ -55,121 +58,104 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $notes          = sanitize($_POST['notes'] ?? '');
                 $status         = sanitize($_POST['status'] ?? 'active');
 
-                if (!$id || $name === '') {
+                if ($id === '' || $name === '') {
                     $message = 'Supplier name is required';
                     $messageType = 'error';
                     break;
                 }
 
-                $slug = trim(strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $name)), '-');
+                $slug = generateSlug($name);
 
-                $stmt = $pdo->prepare("
-                    UPDATE suppliers 
-                    SET name = ?, slug = ?, contact_person = ?, email = ?, phone = ?, 
-                        address = ?, notes = ?, status = ?, updated_at = NOW()
-                    WHERE id = ?
-                ");
-                $stmt->execute([$name, $slug, $contact_person, $email, $phone, $address, $notes, $status, $id]);
+                $res = $suppliersColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => [
+                        'name'           => $name,
+                        'slug'           => $slug,
+                        'contact_person' => $contact_person,
+                        'email'          => $email,
+                        'phone'          => $phone,
+                        'address'        => $address,
+                        'notes'          => $notes,
+                        'status'         => $status,
+                        'updated_at'     => new MongoDB\BSON\UTCDateTime(),
+                    ]]
+                );
 
-                if (function_exists('logActivity')) {
-                    logActivity('update_supplier', 'Updated supplier #' . $id,
-                        $_SESSION['user_id'], $_SESSION['user_name']);
-                }
+                logActivity('update_supplier', 'Updated supplier #' . $id, $_SESSION['user_id'], $_SESSION['user_name']);
 
-                $message = 'Supplier updated successfully!';
-                $messageType = 'success';
+                $message     = ($res->getMatchedCount() > 0) ? 'Supplier updated successfully!' : 'Failed to update supplier.';
+                $messageType = ($res->getMatchedCount() > 0) ? 'success' : 'error';
                 break;
 
             case 'delete':
-                $id = intval($_POST['id'] ?? 0);
-                if (!$id) {
+                $id = trim($_POST['id'] ?? '');
+                if ($id === '') {
                     $message = 'Invalid supplier ID';
                     $messageType = 'error';
                     break;
                 }
 
-                // Check if any products use this supplier
-                $stmt = $pdo->prepare("SELECT COUNT(*) FROM products WHERE supplier_id = ?");
-                $stmt->execute([$id]);
-                $count = intval($stmt->fetchColumn());
-
+                $count = $productsColl->countDocuments(['supplier_id' => (string)$id]);
                 if ($count > 0) {
                     $message = "Cannot delete — $count product(s) still assigned to this supplier.";
                     $messageType = 'error';
                     break;
                 }
 
-                $stmt = $pdo->prepare("DELETE FROM suppliers WHERE id = ?");
-                $stmt->execute([$id]);
+                $res = $suppliersColl->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
 
-                if (function_exists('logActivity')) {
-                    logActivity('delete_supplier', 'Deleted supplier #' . $id,
-                        $_SESSION['user_id'], $_SESSION['user_name']);
-                }
+                logActivity('delete_supplier', 'Deleted supplier #' . $id, $_SESSION['user_id'], $_SESSION['user_name']);
 
-                $message = 'Supplier deleted successfully!';
-                $messageType = 'success';
+                $message     = ($res->getDeletedCount() > 0) ? 'Supplier deleted successfully!' : 'Supplier not found.';
+                $messageType = ($res->getDeletedCount() > 0) ? 'success' : 'error';
                 break;
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Supplier action error: ' . $e->getMessage());
-        $message = 'Database error: ' . $e->getMessage();
+        $message     = 'Database error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// Filters
-$search = trim($_GET['q'] ?? '');
+$search        = trim($_GET['q'] ?? '');
 $filter_status = trim($_GET['status'] ?? '');
 
-$where = [];
-$params = [];
-
+$and = [];
 if ($search !== '') {
-    $where[] = "(s.name ILIKE ? OR s.contact_person ILIKE ? OR s.email ILIKE ? OR s.phone ILIKE ?)";
-    $s = "%$search%";
-    array_push($params, $s, $s, $s, $s);
+    $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
+    $and[] = ['$or' => [
+        ['name'           => $regex],
+        ['contact_person' => $regex],
+        ['email'          => $regex],
+        ['phone'          => $regex],
+    ]];
 }
 if ($filter_status !== '') {
-    $where[] = "s.status = ?";
-    $params[] = $filter_status;
+    $and[] = ['status' => $filter_status];
 }
-$where_sql = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
+$filter = empty($and) ? [] : ['$and' => $and];
 
-// Fetch suppliers + product count per supplier
 $suppliers = [];
 try {
-    $sql = "
-        SELECT s.*, 
-               (SELECT COUNT(*) FROM products p WHERE p.supplier_id = s.id) AS product_count
-        FROM suppliers s
-        $where_sql
-        ORDER BY s.name ASC
-    ";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $suppliers = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $cursor = $suppliersColl->find($filter, ['sort' => ['name' => 1]]);
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $arr['product_count'] = $productsColl->countDocuments(['supplier_id' => $arr['id']]);
+        $suppliers[] = $arr;
+    }
+} catch (Exception $e) {
     error_log('Get suppliers error: ' . $e->getMessage());
 }
 
-// Stats
 $stats = ['total' => 0, 'active' => 0, 'inactive' => 0];
 try {
-    $stats['total']    = intval($pdo->query("SELECT COUNT(*) FROM suppliers")->fetchColumn());
-    $stats['active']   = intval($pdo->query("SELECT COUNT(*) FROM suppliers WHERE status = 'active'")->fetchColumn());
-    $stats['inactive'] = intval($pdo->query("SELECT COUNT(*) FROM suppliers WHERE status = 'inactive'")->fetchColumn());
-} catch (PDOException $e) {}
+    $stats['total']    = $suppliersColl->countDocuments();
+    $stats['active']   = $suppliersColl->countDocuments(['status' => 'active']);
+    $stats['inactive'] = $suppliersColl->countDocuments(['status' => 'inactive']);
+} catch (Exception $e) {}
 
-function jsEscape($str) {
-    if ($str === null) return '';
-    $str = str_replace("\\", "\\\\", $str);
-    $str = str_replace("'", "\\'", $str);
-    $str = str_replace('"', '\\"', $str);
-    $str = str_replace("\r", "\\r", $str);
-    $str = str_replace("\n", "\\n", $str);
-    return $str;
-}
+$page_title = 'Suppliers';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -181,112 +167,42 @@ function jsEscape($str) {
     <link rel="shortcut icon" href="images/logo.png" type="image/x-icon">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        .stats-row {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-            gap: 12px;
-            margin-bottom: 16px;
-        }
-        .stat-card {
-            background: #fff;
-            padding: 14px 18px;
-            border-radius: 10px;
-            border-left: 4px solid #05573c;
-            box-shadow: 0 1px 4px rgba(0,0,0,0.05);
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-        .stat-card .stat-icon {
-            width: 42px; height: 42px; border-radius: 10px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 18px; color: #fff; background: #05573c; flex-shrink: 0;
-        }
+        .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+        .stat-card { background: #fff; padding: 14px 18px; border-radius: 10px; border-left: 4px solid #05573c; box-shadow: 0 1px 4px rgba(0,0,0,0.05); display: flex; align-items: center; gap: 12px; }
+        .stat-card .stat-icon { width: 42px; height: 42px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; color: #fff; background: #05573c; flex-shrink: 0; }
         .stat-card.info .stat-icon { background: #17a2b8; }
         .stat-card.info { border-left-color: #17a2b8; }
         .stat-card.warning .stat-icon { background: #fd7e14; }
         .stat-card.warning { border-left-color: #fd7e14; }
-        .stat-card .stat-label {
-            font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
-            color: #888; font-weight: 600; margin-bottom: 2px;
-        }
-        .stat-card .stat-value {
-            font-size: 22px; font-weight: 700; color: #222; line-height: 1;
-        }
+        .stat-card .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #888; font-weight: 600; margin-bottom: 2px; }
+        .stat-card .stat-value { font-size: 22px; font-weight: 700; color: #222; line-height: 1; }
 
-        .toolbar-card {
-            background: #fff; border-radius: 10px; padding: 14px 18px;
-            box-shadow: 0 1px 4px rgba(0,0,0,0.05); margin-bottom: 16px;
-            display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
-        }
-        .toolbar-search {
-            flex: 1 1 260px; position: relative;
-        }
-        .toolbar-search i {
-            position: absolute; left: 14px; top: 50%; transform: translateY(-50%);
-            color: #999; font-size: 14px;
-        }
-        .toolbar-search input {
-            width: 100%; padding: 9px 14px 9px 38px;
-            border: 1px solid #ddd; border-radius: 8px;
-            font-size: 14px; background: #fafafa;
-        }
-        .toolbar-search input:focus {
-            outline: none; border-color: #05573c; background: #fff;
-            box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.1);
-        }
-        .toolbar-select {
-            padding: 9px 12px; border: 1px solid #ddd; border-radius: 8px;
-            background-color: #fff; color: #333; font-size: 13px; min-width: 140px;
-        }
-        .toolbar-btn {
-            padding: 9px 16px; border: none; border-radius: 8px;
-            background: #05573c; color: #fff; font-weight: 600;
-            cursor: pointer; font-size: 13px; text-decoration: none;
-            display: inline-flex; align-items: center; gap: 6px;
-        }
+        .toolbar-card { background: #fff; border-radius: 10px; padding: 14px 18px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); margin-bottom: 16px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+        .toolbar-search { flex: 1 1 260px; position: relative; }
+        .toolbar-search i { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #999; font-size: 14px; }
+        .toolbar-search input { width: 100%; padding: 9px 14px 9px 38px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; background: #fafafa; }
+        .toolbar-search input:focus { outline: none; border-color: #05573c; background: #fff; box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.1); }
+        .toolbar-select { padding: 9px 12px; border: 1px solid #ddd; border-radius: 8px; background-color: #fff; color: #333; font-size: 13px; min-width: 140px; }
+        .toolbar-btn { padding: 9px 16px; border: none; border-radius: 8px; background: #05573c; color: #fff; font-weight: 600; cursor: pointer; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
         .toolbar-btn:hover { background: #03402c; }
 
-        .table-card {
-            background: #fff; border-radius: 10px;
-            box-shadow: 0 1px 4px rgba(0,0,0,0.05); overflow: hidden;
-        }
+        .table-card { background: #fff; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); overflow: hidden; }
         .table-inner { overflow-x: auto; padding: 4px 8px 8px; }
 
-        .supplier-name {
-            font-weight: 600; color: #05573c; text-decoration: none;
-        }
+        .supplier-name { font-weight: 600; color: #05573c; text-decoration: none; }
         .supplier-name:hover { text-decoration: underline; }
 
-        .status-pill {
-            padding: 3px 10px; border-radius: 12px; font-size: 12px;
-            color: #fff; display: inline-block;
-        }
+        .status-pill { padding: 3px 10px; border-radius: 12px; font-size: 12px; color: #fff; display: inline-block; }
         .status-active { background: #28a745; }
         .status-inactive { background: #dc3545; }
 
-        .btn-edit {
-            background-color: #28a745; color: #fff; border: none;
-            padding: 5px 10px; border-radius: 4px; cursor: pointer;
-        }
-        .btn-view {
-            background-color: #17a2b8; color: #fff; border: none;
-            padding: 5px 10px; border-radius: 4px; cursor: pointer;
-        }
-        .btn-delete {
-            background-color: #dc3545; color: #fff; border: none;
-            padding: 5px 10px; border-radius: 4px; cursor: pointer;
-        }
+        .btn-edit { background-color: #28a745; color: #fff; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer; }
+        .btn-view { background-color: #17a2b8; color: #fff; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer; }
+        .btn-delete { background-color: #dc3545; color: #fff; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer; }
         .action-buttons { display: flex; gap: 5px; }
 
-        .product-count-pill {
-            display: inline-block; min-width: 34px; text-align: center;
-            padding: 2px 10px; border-radius: 10px;
-            background: #e8f5f0; color: #05573c; font-weight: 700; font-size: 12px;
-        }
-        .product-count-pill.zero {
-            background: #f0f0f0; color: #999;
-        }
+        .product-count-pill { display: inline-block; min-width: 34px; text-align: center; padding: 2px 10px; border-radius: 10px; background: #e8f5f0; color: #05573c; font-weight: 700; font-size: 12px; }
+        .product-count-pill.zero { background: #f0f0f0; color: #999; }
     </style>
 </head>
 <body>
@@ -297,12 +213,8 @@ function jsEscape($str) {
         <main class="admin-main">
             <header class="admin-header" style="margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                 <div>
-                    <h1 style="margin:0; font-size:22px;">
-                        <i class="fas fa-truck"></i> Suppliers
-                    </h1>
-                    <p style="margin:4px 0 0; color:#888; font-size:13px;">
-                        Manage supplier records, contacts, and product assignments.
-                    </p>
+                    <h1 style="margin:0; font-size:22px;"><i class="fas fa-truck"></i> Suppliers</h1>
+                    <p style="margin:4px 0 0; color:#888; font-size:13px;">Manage supplier records, contacts, and product assignments.</p>
                 </div>
                 <button class="btn-primary" onclick="openAddModal()">
                     <i class="fas fa-plus"></i> Add Supplier
@@ -316,7 +228,6 @@ function jsEscape($str) {
                 </div>
             <?php endif; ?>
 
-            <!-- STATS -->
             <div class="stats-row">
                 <div class="stat-card">
                     <div class="stat-icon"><i class="fas fa-truck"></i></div>
@@ -341,7 +252,6 @@ function jsEscape($str) {
                 </div>
             </div>
 
-            <!-- TOOLBAR -->
             <form class="toolbar-card" method="GET" action="suppliers.php">
                 <div class="toolbar-search">
                     <i class="fas fa-search"></i>
@@ -363,7 +273,6 @@ function jsEscape($str) {
                 <?php endif; ?>
             </form>
 
-            <!-- TABLE -->
             <div class="table-card">
                 <?php if (count($suppliers) > 0): ?>
                     <div class="table-inner">
@@ -381,52 +290,49 @@ function jsEscape($str) {
                             </thead>
                             <tbody>
                                 <?php foreach ($suppliers as $s): ?>
+                                    <?php $sid = htmlspecialchars($s['id'], ENT_QUOTES); ?>
                                     <tr>
                                         <td>
-                                            <a href="#" class="supplier-name"
-                                               onclick="viewSupplier(<?php echo $s['id']; ?>); return false;">
-                                                <?php echo htmlspecialchars($s['name']); ?>
+                                            <a href="#" class="supplier-name" onclick="viewSupplier('<?php echo $sid; ?>'); return false;">
+                                                <?php echo htmlspecialchars($s['name'] ?? ''); ?>
                                             </a>
                                         </td>
-                                        <td><?php echo htmlspecialchars($s['contact_person'] ?: '—'); ?></td>
+                                        <td><?php echo htmlspecialchars($s['contact_person'] ?? '') ?: '—'; ?></td>
                                         <td>
-                                            <?php if ($s['email']): ?>
-                                                <a href="mailto:<?php echo htmlspecialchars($s['email']); ?>"
-                                                   style="color:#05573c;">
+                                            <?php if (!empty($s['email'])): ?>
+                                                <a href="mailto:<?php echo htmlspecialchars($s['email']); ?>" style="color:#05573c;">
                                                     <?php echo htmlspecialchars($s['email']); ?>
                                                 </a>
                                             <?php else: ?>—<?php endif; ?>
                                         </td>
                                         <td>
-                                            <?php if ($s['phone']): ?>
-                                                <a href="tel:<?php echo htmlspecialchars($s['phone']); ?>"
-                                                   style="color:#05573c;">
+                                            <?php if (!empty($s['phone'])): ?>
+                                                <a href="tel:<?php echo htmlspecialchars($s['phone']); ?>" style="color:#05573c;">
                                                     <?php echo htmlspecialchars($s['phone']); ?>
                                                 </a>
                                             <?php else: ?>—<?php endif; ?>
                                         </td>
                                         <td>
                                             <span class="product-count-pill <?php echo $s['product_count'] == 0 ? 'zero' : ''; ?>">
-                                                <?php echo $s['product_count']; ?>
+                                                <?php echo (int)$s['product_count']; ?>
                                             </span>
                                         </td>
                                         <td>
-                                            <span class="status-pill status-<?php echo htmlspecialchars($s['status']); ?>">
-                                                <?php echo htmlspecialchars($s['status']); ?>
+                                            <span class="status-pill status-<?php echo htmlspecialchars($s['status'] ?? 'inactive'); ?>">
+                                                <?php echo htmlspecialchars($s['status'] ?? 'inactive'); ?>
                                             </span>
                                         </td>
                                         <td>
                                             <div class="action-buttons">
-                                                <button class="btn-view" onclick="viewSupplier(<?php echo $s['id']; ?>)" title="View">
+                                                <button class="btn-view" onclick="viewSupplier('<?php echo $sid; ?>')" title="View">
                                                     <i class="fas fa-eye"></i>
                                                 </button>
-                                                <button class="btn-edit" onclick="editSupplier(<?php echo $s['id']; ?>)" title="Edit">
+                                                <button class="btn-edit" onclick="editSupplier('<?php echo $sid; ?>')" title="Edit">
                                                     <i class="fas fa-edit"></i>
                                                 </button>
-                                                <form method="POST" style="display:inline;"
-                                                      onsubmit="return confirm('Delete this supplier?')">
+                                                <form method="POST" style="display:inline;" onsubmit="return confirm('Delete this supplier?')">
                                                     <input type="hidden" name="action" value="delete">
-                                                    <input type="hidden" name="id" value="<?php echo $s['id']; ?>">
+                                                    <input type="hidden" name="id" value="<?php echo $sid; ?>">
                                                     <button type="submit" class="btn-delete" title="Delete">
                                                         <i class="fas fa-trash"></i>
                                                     </button>
@@ -449,7 +355,6 @@ function jsEscape($str) {
         </main>
     </div>
 
-    <!-- ADD / EDIT MODAL -->
     <div id="supplierModal" class="modal">
         <div class="modal-content" style="max-width: 600px;">
             <div class="modal-header">
@@ -506,7 +411,6 @@ function jsEscape($str) {
         </div>
     </div>
 
-    <!-- VIEW MODAL -->
     <div id="viewSupplierModal" class="modal">
         <div class="modal-content" style="max-width: 700px;">
             <div class="modal-header">
@@ -525,17 +429,17 @@ function jsEscape($str) {
         var suppliersData = <?php
             echo json_encode(array_map(function($s) {
                 return [
-                    'id' => (int)$s['id'],
-                    'name' => $s['name'],
-                    'contact_person' => $s['contact_person'],
-                    'email' => $s['email'],
-                    'phone' => $s['phone'],
-                    'address' => $s['address'],
-                    'notes' => $s['notes'],
-                    'status' => $s['status'],
-                    'product_count' => (int)$s['product_count'],
+                    'id'            => $s['id'],
+                    'name'          => $s['name'] ?? '',
+                    'contact_person'=> $s['contact_person'] ?? '',
+                    'email'         => $s['email'] ?? '',
+                    'phone'         => $s['phone'] ?? '',
+                    'address'       => $s['address'] ?? '',
+                    'notes'         => $s['notes'] ?? '',
+                    'status'        => $s['status'] ?? 'inactive',
+                    'product_count' => (int)($s['product_count'] ?? 0),
                 ];
-            }, $suppliers));
+            }, $suppliers), JSON_HEX_APOS | JSON_HEX_QUOT);
         ?>;
 
         function openModal(id) {
@@ -636,7 +540,6 @@ function jsEscape($str) {
             }
         });
 
-        // Auto-hide alerts
         setTimeout(function() {
             document.querySelectorAll('.alert-persistent').forEach(function(a) {
                 a.style.transition = 'opacity 0.4s';
