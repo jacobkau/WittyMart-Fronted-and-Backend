@@ -1,8 +1,5 @@
 <?php
 
-/**
- * Upload a single image to Cloudinary (returns URL + public_id).
- */
 if (!function_exists('uploadToCloudinary')) {
     function uploadToCloudinary($file_path, $folder = 'products') {
         global $cloudinary;
@@ -38,9 +35,6 @@ if (!function_exists('uploadToCloudinary')) {
     }
 }
 
-/**
- * Delete an image from Cloudinary by public_id.
- */
 if (!function_exists('deleteFromCloudinary')) {
     function deleteFromCloudinary($public_id) {
         global $cloudinary;
@@ -59,12 +53,8 @@ if (!function_exists('deleteFromCloudinary')) {
     }
 }
 
-/**
- * Get the main product image URL (Cloudinary > local > placeholder).
- */
 if (!function_exists('getProductImage')) {
     function getProductImage($image_name = null, $image_url = null) {
-        // If called with an array, extract image and image_url fields
         if (is_array($image_name)) {
             $product   = $image_name;
             $image_url = $product['image_url'] ?? null;
@@ -87,9 +77,6 @@ if (!function_exists('getProductImage')) {
     }
 }
 
-/**
- * Legacy alias – accepts a product array.
- */
 if (!function_exists('getProductImageUrl')) {
     function getProductImageUrl($product) {
         if (is_array($product)) {
@@ -99,9 +86,6 @@ if (!function_exists('getProductImageUrl')) {
     }
 }
 
-/**
- * Get a Cloudinary-transformed URL (optional helper).
- */
 if (!function_exists('getCloudinaryImage')) {
     function getCloudinaryImage($public_id, $options = []) {
         global $cloudinary;
@@ -116,32 +100,29 @@ if (!function_exists('getCloudinaryImage')) {
     }
 }
 
-/**
- * Fetch all images for a product from `product_images`.
- * Falls back to the product's main image, then placeholder.
- */
 if (!function_exists('getProductImages')) {
     function getProductImages($product_id, $product = null) {
-        global $pdo;
+        global $db;
         
         try {
-            $stmt = $pdo->prepare("
-                SELECT id, image_url, image_public_id, display_order, is_primary
-                FROM product_images
-                WHERE product_id = ?
-                ORDER BY is_primary DESC, display_order ASC, id ASC
-            ");
-            $stmt->execute([$product_id]);
-            $images = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $imagesCollection = $db->selectCollection('product_images');
+            $cursor = $imagesCollection->find(
+                ['product_id' => (string)$product_id],
+                ['sort' => ['is_primary' => -1, 'display_order' => 1, '_id' => 1]]
+            );
+            
+            $images = $cursor->toArray();
             
             if (!empty($images)) {
+                foreach ($images as &$img) {
+                    $img['id'] = (string)$img['_id'];
+                }
                 return $images;
             }
-        } catch (PDOException $e) {
+        } catch (Exception $e) {
             error_log('getProductImages error: ' . $e->getMessage());
         }
         
-        // Fallback: build a single entry from the product's main image
         if ($product) {
             $url = null;
             if (!empty($product['image_url'])) {
@@ -152,7 +133,7 @@ if (!function_exists('getProductImages')) {
             
             if ($url) {
                 return [[
-                    'id'              => 0,
+                    'id'              => '0',
                     'image_url'       => $url,
                     'image_public_id' => $product['image_public_id'] ?? null,
                     'display_order'   => 0,
@@ -162,7 +143,7 @@ if (!function_exists('getProductImages')) {
         }
         
         return [[
-            'id'              => 0,
+            'id'              => '0',
             'image_url'       => getProductImage(null, null),
             'image_public_id' => null,
             'display_order'   => 0,
