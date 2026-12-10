@@ -7,7 +7,6 @@ RUN apt-get update && apt-get install -y \
     libfreetype6-dev \
     libonig-dev \
     libxml2-dev \
-    libpq-dev \
     zip \
     unzip \
     git \
@@ -16,15 +15,22 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Install PHP extensions
+# Note: pdo_pgsql removed; mongodb added via PECL below
 RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install \
     pdo_mysql \
-    pdo_pgsql \
     mbstring \
     exif \
     pcntl \
     bcmath \
     gd
+
+# Install the MongoDB PHP extension (required by mongodb/mongodb)
+RUN pecl install mongodb-1.20.0 \
+    && docker-php-ext-enable mongodb
+
+# Verify the extension is loaded (fails the build early if something is wrong)
+RUN php -m | grep -i mongodb
 
 # Install Composer
 COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
@@ -35,7 +41,7 @@ WORKDIR /var/www/html
 # Copy composer files first (for better caching)
 COPY composer.json composer.lock* ./
 
-# Install PHP dependencies (including Cloudinary)
+# Install PHP dependencies (including Cloudinary and MongoDB library)
 RUN composer install --no-dev --optimize-autoloader --no-interaction
 
 # Copy application files
