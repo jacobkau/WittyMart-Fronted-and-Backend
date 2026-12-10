@@ -1,108 +1,112 @@
 <?php
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-// ===== HANDLE AJAX REQUESTS FIRST =====
+$testimonialsColl = $db->selectCollection('testimonials');
+
 if (isset($_GET['action']) && $_GET['action'] === 'get' && isset($_GET['id'])) {
     header('Content-Type: application/json');
     try {
-        $stmt = $pdo->prepare("SELECT * FROM testimonials WHERE id = ?");
-        $stmt->execute([$_GET['id']]);
-        $testimonial = $stmt->fetch();
-        if ($testimonial) {
-            echo json_encode(['success' => true, 'testimonial' => $testimonial]);
+        $t = $testimonialsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($_GET['id'])]);
+        if ($t) {
+            $arr = (array)$t;
+            $arr['id'] = (string)$t['_id'];
+            if (isset($arr['created_at']) && $arr['created_at'] instanceof MongoDB\BSON\UTCDateTime) {
+                $arr['created_at'] = $arr['created_at']->toDateTime()->format('Y-m-d H:i:s');
+            }
+            echo json_encode(['success' => true, 'testimonial' => $arr]);
         } else {
             echo json_encode(['success' => false, 'message' => 'Testimonial not found']);
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         echo json_encode(['success' => false, 'message' => $e->getMessage()]);
     }
-    exit();
+    exit;
 }
 
-// ===== HANDLE FORM SUBMISSIONS =====
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
-    
-    if ($action === 'add') {
-        $name = sanitize($_POST['name'] ?? '');
-        $content = sanitize($_POST['content'] ?? '');
-        $rating = intval($_POST['rating'] ?? 5);
-        $status = sanitize($_POST['status'] ?? 'active');
-        
-        try {
-            $stmt = $pdo->prepare("
-                INSERT INTO testimonials (customer_name, content, rating, status, display_order, created_at) 
-                VALUES (?, ?, ?, ?, 0, NOW())
-            ");
-            if ($stmt->execute([$name, $content, $rating, $status])) {
-                $message = 'Testimonial added successfully!';
+
+    try {
+        if ($action === 'add') {
+            $name    = sanitize($_POST['name'] ?? '');
+            $content = sanitize($_POST['content'] ?? '');
+            $rating  = intval($_POST['rating'] ?? 5);
+            $status  = sanitize($_POST['status'] ?? 'active');
+
+            $testimonialsColl->insertOne([
+                'customer_name' => $name,
+                'content'       => $content,
+                'rating'        => $rating,
+                'status'        => $status,
+                'display_order' => 0,
+                'created_at'    => new MongoDB\BSON\UTCDateTime(),
+            ]);
+
+            $message     = 'Testimonial added successfully!';
+            $messageType = 'success';
+
+        } elseif ($action === 'update') {
+            $id      = trim($_POST['id'] ?? '');
+            $name    = sanitize($_POST['name'] ?? '');
+            $content = sanitize($_POST['content'] ?? '');
+            $rating  = intval($_POST['rating'] ?? 5);
+            $status  = sanitize($_POST['status'] ?? 'active');
+
+            if ($id !== '') {
+                $testimonialsColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => [
+                        'customer_name' => $name,
+                        'content'       => $content,
+                        'rating'        => $rating,
+                        'status'        => $status,
+                        'updated_at'    => new MongoDB\BSON\UTCDateTime(),
+                    ]]
+                );
+                $message     = 'Testimonial updated successfully!';
                 $messageType = 'success';
             }
-        } catch (PDOException $e) {
-            $message = 'Error: ' . $e->getMessage();
-            $messageType = 'error';
-        }
-    } elseif ($action === 'update') {
-        $id = intval($_POST['id'] ?? 0);
-        $name = sanitize($_POST['name'] ?? '');
-        $content = sanitize($_POST['content'] ?? '');
-        $rating = intval($_POST['rating'] ?? 5);
-        $status = sanitize($_POST['status'] ?? 'active');
-        
-        try {
-            $stmt = $pdo->prepare("
-                UPDATE testimonials 
-                SET customer_name = ?, content = ?, rating = ?, status = ? 
-                WHERE id = ?
-            ");
-            if ($stmt->execute([$name, $content, $rating, $status, $id])) {
-                $message = 'Testimonial updated successfully!';
+
+        } elseif ($action === 'delete') {
+            $id = trim($_POST['id'] ?? '');
+            if ($id !== '') {
+                $testimonialsColl->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $message     = 'Testimonial deleted successfully!';
                 $messageType = 'success';
             }
-        } catch (PDOException $e) {
-            $message = 'Error: ' . $e->getMessage();
-            $messageType = 'error';
-        }
-    } elseif ($action === 'delete') {
-        $id = intval($_POST['id'] ?? 0);
-        try {
-            $stmt = $pdo->prepare("DELETE FROM testimonials WHERE id = ?");
-            if ($stmt->execute([$id])) {
-                $message = 'Testimonial deleted successfully!';
+
+        } elseif ($action === 'toggle_status') {
+            $id     = trim($_POST['id'] ?? '');
+            $status = sanitize($_POST['status'] ?? 'active');
+            if ($id !== '') {
+                $testimonialsColl->updateOne(
+                    ['_id' => new MongoDB\BSON\ObjectId($id)],
+                    ['$set' => ['status' => $status, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+                );
+                $message     = 'Status updated successfully!';
                 $messageType = 'success';
             }
-        } catch (PDOException $e) {
-            $message = 'Error: ' . $e->getMessage();
-            $messageType = 'error';
         }
-    } elseif ($action === 'toggle_status') {
-        $id = intval($_POST['id'] ?? 0);
-        $status = sanitize($_POST['status'] ?? 'active');
-        try {
-            $stmt = $pdo->prepare("UPDATE testimonials SET status = ? WHERE id = ?");
-            if ($stmt->execute([$status, $id])) {
-                $message = 'Status updated successfully!';
-                $messageType = 'success';
-            }
-        } catch (PDOException $e) {
-            $message = 'Error: ' . $e->getMessage();
-            $messageType = 'error';
-        }
+    } catch (Exception $e) {
+        $message     = 'Error: ' . $e->getMessage();
+        $messageType = 'error';
     }
 }
 
-// ===== GET TESTIMONIALS =====
+$testimonials = [];
 try {
-    $stmt = $pdo->query("SELECT * FROM testimonials ORDER BY display_order ASC, created_at DESC");
-    $testimonials = $stmt->fetchAll();
-} catch (PDOException $e) {
-    $testimonials = [];
+    $cursor = $testimonialsColl->find([], ['sort' => ['display_order' => 1, 'created_at' => -1]]);
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $testimonials[] = $arr;
+    }
+} catch (Exception $e) {
+    error_log('Get testimonials error: ' . $e->getMessage());
 }
 
 $page_title = 'Manage Testimonials';
@@ -117,219 +121,58 @@ $page_title = 'Manage Testimonials';
     <link rel="shortcut icon" href="images/logo.png" type="image/x-icon">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        .modal-content {
-            max-width: 600px;
-        }
-        .form-group {
-            margin-bottom: 15px;
-        }
-        .form-group label {
-            display: block;
-            margin-bottom: 5px;
-            font-weight: 600;
-        }
-        .form-group input, .form-group select, .form-group textarea {
-            width: 100%;
-            padding: 8px 12px;
-            border: 1px solid #ddd;
-            border-radius: 4px;
-        }
-        .form-group textarea {
-            min-height: 100px;
-            resize: vertical;
-        }
-        .btn-sm {
-            padding: 5px 10px;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-            margin: 2px;
-        }
-        .btn-edit {
-            background-color: #28a745;
-            color: white;
-        }
-        .btn-delete {
-            background-color: #dc3545;
-            color: white;
-        }
-        .btn-toggle {
-            background-color: #17a2b8;
-            color: white;
-        }
-        .btn-primary {
-            background-color: #05573c;
-            color: white;
-            padding: 10px 20px;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-        }
-        .badge {
-            padding: 3px 10px;
-            border-radius: 12px;
-            font-size: 12px;
-        }
-        .badge-success {
-            background-color: #28a745;
-            color: white;
-        }
-        .badge-danger {
-            background-color: #dc3545;
-            color: white;
-        }
-        .badge-warning {
-            background-color: #ffc107;
-            color: #333;
-        }
-        .badge-info {
-            background-color: #17a2b8;
-            color: white;
-        }
-        .admin-card {
-            background: #fff;
-            border-radius: 8px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-            overflow: hidden;
-        }
-        .card-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 15px 20px;
-            border-bottom: 1px solid #e0e0e0;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-        .card-body {
-            padding: 20px;
-            overflow-x: auto;
-        }
-        .admin-table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-        .admin-table th {
-            background: #f8f9fa;
-            padding: 12px;
-            text-align: left;
-            border-bottom: 2px solid #dee2e6;
-        }
-        .admin-table td {
-            padding: 12px;
-            border-bottom: 1px solid #dee2e6;
-        }
-        .admin-table tr:hover {
-            background: #f8f9fa;
-        }
-        .modal {
-            display: none;
-            position: fixed;
-            z-index: 1000;
-            left: 0;
-            top: 0;
-            width: 100%;
-            height: 100%;
-            background-color: rgba(0,0,0,0.5);
-        }
-        .modal-content {
-            background-color: #fff;
-            margin: 5% auto;
-            padding: 30px;
-            border-radius: 8px;
-            max-width: 600px;
-            max-height: 90vh;
-            overflow-y: auto;
-        }
-        .modal-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 20px;
-        }
-        .modal-header h2 {
-            margin: 0;
-        }
-        .close {
-            font-size: 28px;
-            cursor: pointer;
-            color: #999;
-        }
-        .close:hover {
-            color: #333;
-        }
-        .alert {
-            padding: 15px;
-            margin-bottom: 20px;
-            border-radius: 4px;
-        }
-        .alert-success {
-            background-color: #d4edda;
-            color: #155724;
-            border: 1px solid #c3e6cb;
-        }
-        .alert-error {
-            background-color: #f8d7da;
-            color: #721c24;
-            border: 1px solid #f5c6cb;
-        }
-        .admin-wrapper {
-            display: flex;
-        }
-        .admin-main {
-            flex: 1;
-            padding: 20px;
-        }
-        .rating-stars {
-            color: #ffc107;
-            font-size: 16px;
-        }
-        .action-buttons {
-            display: flex;
-            gap: 5px;
-            flex-wrap: wrap;
-        }
-        .action-buttons form {
-            display: inline;
-        }
-        /* Dark mode support */
-        body.dark-mode .admin-card {
-            background: #1a1a2e;
-        }
-        body.dark-mode .card-header {
-            border-bottom-color: #2a2a3e;
-        }
-        body.dark-mode .admin-table th {
-            background: #2a2a3e;
-            color: #eee;
-        }
-        body.dark-mode .admin-table td {
-            border-bottom-color: #2a2a3e;
-            color: #eee;
-        }
-        body.dark-mode .admin-table tr:hover {
-            background: #2a2a3e;
-        }
-        body.dark-mode .modal-content {
-            background: #1a1a2e;
-            color: #eee;
-        }
-        body.dark-mode .form-group label {
-            color: #ddd;
-        }
+        .modal-content { max-width: 600px; }
+        .form-group { margin-bottom: 15px; }
+        .form-group label { display: block; margin-bottom: 5px; font-weight: 600; }
+        .form-group input, .form-group select, .form-group textarea { width: 100%; padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; }
+        .form-group textarea { min-height: 100px; resize: vertical; }
+        .btn-sm { padding: 5px 10px; border: none; border-radius: 4px; cursor: pointer; margin: 2px; }
+        .btn-edit { background-color: #28a745; color: white; }
+        .btn-delete { background-color: #dc3545; color: white; }
+        .btn-toggle { background-color: #17a2b8; color: white; }
+        .btn-primary { background-color: #05573c; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
+        .badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; }
+        .badge-success { background-color: #28a745; color: white; }
+        .badge-danger { background-color: #dc3545; color: white; }
+        .badge-warning { background-color: #ffc107; color: #333; }
+        .badge-info { background-color: #17a2b8; color: white; }
+        .admin-card { background: #fff; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); overflow: hidden; }
+        .card-header { display: flex; justify-content: space-between; align-items: center; padding: 15px 20px; border-bottom: 1px solid #e0e0e0; flex-wrap: wrap; gap: 10px; }
+        .card-body { padding: 20px; overflow-x: auto; }
+        .admin-table { width: 100%; border-collapse: collapse; }
+        .admin-table th { background: #f8f9fa; padding: 12px; text-align: left; border-bottom: 2px solid #dee2e6; }
+        .admin-table td { padding: 12px; border-bottom: 1px solid #dee2e6; }
+        .admin-table tr:hover { background: #f8f9fa; }
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.5); }
+        .modal-content { background-color: #fff; margin: 5% auto; padding: 30px; border-radius: 8px; max-width: 600px; max-height: 90vh; overflow-y: auto; }
+        .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .modal-header h2 { margin: 0; }
+        .close { font-size: 28px; cursor: pointer; color: #999; }
+        .close:hover { color: #333; }
+        .alert { padding: 15px; margin-bottom: 20px; border-radius: 4px; }
+        .alert-success { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .alert-error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+        .admin-wrapper { display: flex; }
+        .admin-main { flex: 1; padding: 20px; }
+        .rating-stars { color: #ffc107; font-size: 16px; }
+        .action-buttons { display: flex; gap: 5px; flex-wrap: wrap; }
+        .action-buttons form { display: inline; }
+        body.dark-mode .admin-card { background: #1a1a2e; }
+        body.dark-mode .card-header { border-bottom-color: #2a2a3e; }
+        body.dark-mode .admin-table th { background: #2a2a3e; color: #eee; }
+        body.dark-mode .admin-table td { border-bottom-color: #2a2a3e; color: #eee; }
+        body.dark-mode .admin-table tr:hover { background: #2a2a3e; }
+        body.dark-mode .modal-content { background: #1a1a2e; color: #eee; }
+        body.dark-mode .form-group label { color: #ddd; }
         body.dark-mode .form-group input,
         body.dark-mode .form-group select,
-        body.dark-mode .form-group textarea {
-            background: #2a2a3e;
-            border-color: #3a3a5e;
-            color: #eee;
-        }
+        body.dark-mode .form-group textarea { background: #2a2a3e; border-color: #3a3a5e; color: #eee; }
     </style>
 </head>
 <body>
-    <?php include "header.php"?>
+    <?php include "header.php"; ?>
     <div class="admin-wrapper">
-       <?php include "sidebar.php"?>
+        <?php include "sidebar.php"; ?>
 
         <main class="admin-main">
             <div class="admin-card">
@@ -360,37 +203,38 @@ $page_title = 'Manage Testimonials';
                             </thead>
                             <tbody>
                                 <?php foreach ($testimonials as $testimonial): ?>
+                                    <?php $tid = htmlspecialchars($testimonial['id'], ENT_QUOTES); ?>
                                     <tr>
-                                        <td><?php echo htmlspecialchars($testimonial['customer_name']); ?></td>
-                                        <td><?php echo htmlspecialchars(substr($testimonial['content'], 0, 100)); ?>...</td>
+                                        <td><?php echo htmlspecialchars($testimonial['customer_name'] ?? ''); ?></td>
+                                        <td><?php echo htmlspecialchars(substr($testimonial['content'] ?? '', 0, 100)); ?>...</td>
                                         <td>
                                             <span class="rating-stars">
-                                                <?php echo str_repeat('⭐', $testimonial['rating']); ?>
+                                                <?php echo str_repeat('⭐', (int)($testimonial['rating'] ?? 5)); ?>
                                             </span>
                                         </td>
                                         <td>
-                                            <span class="badge badge-<?php echo $testimonial['status'] === 'active' ? 'success' : 'danger'; ?>">
-                                                <?php echo ucfirst($testimonial['status']); ?>
+                                            <span class="badge badge-<?php echo ($testimonial['status'] ?? '') === 'active' ? 'success' : 'danger'; ?>">
+                                                <?php echo ucfirst($testimonial['status'] ?? 'inactive'); ?>
                                             </span>
                                         </td>
                                         <td>
                                             <div class="action-buttons">
-                                                <button class="btn-sm btn-edit" onclick="editTestimonial(<?php echo $testimonial['id']; ?>)">
+                                                <button class="btn-sm btn-edit" onclick="editTestimonial('<?php echo $tid; ?>')">
                                                     <i class="fas fa-edit"></i>
                                                 </button>
                                                 <form method="POST" onsubmit="return confirm('Delete this testimonial?')">
                                                     <input type="hidden" name="action" value="delete">
-                                                    <input type="hidden" name="id" value="<?php echo $testimonial['id']; ?>">
+                                                    <input type="hidden" name="id" value="<?php echo $tid; ?>">
                                                     <button type="submit" class="btn-sm btn-delete">
                                                         <i class="fas fa-trash"></i>
                                                     </button>
                                                 </form>
                                                 <form method="POST">
                                                     <input type="hidden" name="action" value="toggle_status">
-                                                    <input type="hidden" name="id" value="<?php echo $testimonial['id']; ?>">
-                                                    <input type="hidden" name="status" value="<?php echo $testimonial['status'] === 'active' ? 'inactive' : 'active'; ?>">
+                                                    <input type="hidden" name="id" value="<?php echo $tid; ?>">
+                                                    <input type="hidden" name="status" value="<?php echo ($testimonial['status'] ?? '') === 'active' ? 'inactive' : 'active'; ?>">
                                                     <button type="submit" class="btn-sm btn-toggle" title="Toggle Status">
-                                                        <i class="fas <?php echo $testimonial['status'] === 'active' ? 'fa-eye' : 'fa-eye-slash'; ?>"></i>
+                                                        <i class="fas <?php echo ($testimonial['status'] ?? '') === 'active' ? 'fa-eye' : 'fa-eye-slash'; ?>"></i>
                                                     </button>
                                                 </form>
                                             </div>
@@ -410,7 +254,6 @@ $page_title = 'Manage Testimonials';
         </main>
     </div>
 
-    <!-- Add Testimonial Modal -->
     <div id="addTestimonialModal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -447,7 +290,6 @@ $page_title = 'Manage Testimonials';
         </div>
     </div>
 
-    <!-- Edit Testimonial Modal -->
     <div id="editTestimonialModal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -486,28 +328,23 @@ $page_title = 'Manage Testimonials';
     </div>
 
     <script>
-        // ============================================
-        // MODAL FUNCTIONS
-        // ============================================
         function openModal(id) {
             document.getElementById(id).style.display = 'block';
             document.body.style.overflow = 'hidden';
         }
-        
+
         function closeModal(id) {
             document.getElementById(id).style.display = 'none';
             document.body.style.overflow = 'auto';
         }
-        
-        // Close modal on outside click
+
         window.onclick = function(event) {
             if (event.target.classList.contains('modal')) {
                 event.target.style.display = 'none';
                 document.body.style.overflow = 'auto';
             }
         }
-        
-        // Close modal with Escape key
+
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {
                 document.querySelectorAll('.modal').forEach(function(modal) {
@@ -517,23 +354,16 @@ $page_title = 'Manage Testimonials';
             }
         });
 
-        // ============================================
-        // EDIT TESTIMONIAL FUNCTION
-        // ============================================
         function editTestimonial(id) {
-            // Show loading state
             const editBtn = event ? event.target.closest('.btn-edit') : null;
             if (editBtn) {
                 editBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
                 editBtn.disabled = true;
             }
-            
-            // Fetch testimonial data
-            fetch('testimonials.php?action=get&id=' + id)
+
+            fetch('testimonials.php?action=get&id=' + encodeURIComponent(id))
                 .then(function(response) {
-                    if (!response.ok) {
-                        throw new Error('Network response was not ok');
-                    }
+                    if (!response.ok) throw new Error('Network response was not ok');
                     return response.json();
                 })
                 .then(function(data) {
