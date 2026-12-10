@@ -1,0 +1,41 @@
+name: Migrate PostgreSQL to MongoDB
+
+on:
+  workflow_dispatch: # Allow manual triggering from GitHub UI
+  # schedule:
+  #   - cron: '0 2 * * *' # Optional: run automatically at 2 AM daily (you can enable it after testing)
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10' # omnidbm requires Python 3.10+
+
+      - name: Install omnidbm
+        run: pip install omnidbm
+
+      - name: Run Migration
+        env:
+          # Source PostgreSQL (Aiven) connection string
+          # Format: postgresql://user:password@host:port/dbname?sslmode=require
+          SOURCE_URI: ${{ secrets.DATABASE_URL }}
+          
+          # Target MongoDB (Atlas) connection string
+          # Format: mongodb+srv://user:password@cluster.mongodb.net/dbname
+          DEST_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          # First run doctor to check if both databases are reachable
+          omnidbm doctor "$SOURCE_URI" "$DEST_URI"
+          
+          # Execute migration
+          # -s source, -d destination
+          # --batch-size 500 controls batch size to avoid memory issues
+          # --drop-first clears target collections (use with caution, recommended only during initial migration)
+          omnidbm transfer -s "$SOURCE_URI" -d "$DEST_URI" --batch-size 500 --drop-first
