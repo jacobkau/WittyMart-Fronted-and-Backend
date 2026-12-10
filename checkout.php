@@ -1,7 +1,4 @@
 <?php
-// ============================================
-// WITTYMART CHECKOUT
-// ============================================
 require_once 'includes/config.php';
 require_once 'includes/cloudinary_helper.php';
 
@@ -20,28 +17,44 @@ $total     = 0;
 $error     = '';
 $order_error = '';
 
-// ============================================
-// PAYBILL CONFIG
-// ============================================
-// Set these to your real values, or store them in the settings table
-$PAYBILL_NUMBER = '247247';   // <-- replace with your actual paybill number
+$PAYBILL_NUMBER = '247247';
+
+function mongoPrice($v) {
+    if ($v instanceof MongoDB\BSON\Decimal128) return (float)$v->__toString();
+    return (float)($v ?? 0);
+}
 
 // ============================================
 // LOAD CART
 // ============================================
 try {
-    $stmt = $pdo->prepare("
-        SELECT c.id as cart_id, c.product_id, c.quantity,
-               p.name, p.price, p.image, p.image_url, p.stock
-        FROM cart c
-        INNER JOIN products p ON c.product_id = p.id
-        WHERE c.user_id = ?
-        ORDER BY c.created_at DESC
-    ");
-    $stmt->execute([$user_id]);
-    $cartItems = $stmt->fetchAll();
-    foreach ($cartItems as $item) $total += $item['price'] * $item['quantity'];
-} catch (PDOException $e) {
+    $cartCursor   = $db->selectCollection('cart')->find(
+        ['user_id' => $user_id],
+        ['sort' => ['created_at' => -1]]
+    );
+    $productsColl = $db->selectCollection('products');
+    foreach ($cartCursor as $c) {
+        try {
+            $p = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($c['product_id'])]);
+        } catch (Exception $e) { continue; }
+        if (!$p) continue;
+
+        $price = mongoPrice($p['price'] ?? 0);
+        $qty   = (int)$c['quantity'];
+
+        $cartItems[] = [
+            'cart_id'    => (string)$c['_id'],
+            'product_id' => $c['product_id'],
+            'quantity'   => $qty,
+            'name'       => $p['name'] ?? '',
+            'price'      => $price,
+            'image'      => $p['image'] ?? null,
+            'image_url'  => $p['image_url'] ?? null,
+            'stock'      => (int)($p['stock'] ?? 0),
+        ];
+        $total += $price * $qty;
+    }
+} catch (Exception $e) {
     error_log('Cart error: ' . $e->getMessage());
     $error = 'Could not load cart items.';
 }
@@ -56,30 +69,32 @@ if (empty($cartItems)) {
 // ============================================
 $userAddresses = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT * FROM user_addresses
-        WHERE user_id = ?
-        ORDER BY is_default DESC, created_at DESC
-    ");
-    $stmt->execute([$user_id]);
-    $userAddresses = $stmt->fetchAll();
-} catch (PDOException $e) {
+    $addrCursor = $db->selectCollection('user_addresses')->find(
+        ['user_id' => $user_id],
+        ['sort' => ['is_default' => -1, 'created_at' => -1]]
+    );
+    foreach ($addrCursor as $a) {
+        $a['id'] = (string)$a['_id'];
+        $a['is_default'] = (bool)($a['is_default'] ?? false);
+        $userAddresses[] = $a;
+    }
+} catch (Exception $e) {
     error_log('Addresses load: ' . $e->getMessage());
 }
 
-$selectedAddressId = $_SESSION['selected_address_id'] ?? 0;
+$selectedAddressId = $_SESSION['selected_address_id'] ?? '';
 $selectedAddress   = null;
 $isPickup          = ($selectedAddressId === 'pickup');
 
 if (!$isPickup && $selectedAddressId) {
     foreach ($userAddresses as $a) {
-        if ((int)$a['id'] === (int)$selectedAddressId) { $selectedAddress = $a; break; }
+        if ($a['id'] === $selectedAddressId) { $selectedAddress = $a; break; }
     }
 }
 if (!$isPickup && !$selectedAddress && !empty($userAddresses)) {
     foreach ($userAddresses as $a) if ($a['is_default']) { $selectedAddress = $a; break; }
     if (!$selectedAddress) $selectedAddress = $userAddresses[0];
-    $selectedAddressId = (int)$selectedAddress['id'];
+    $selectedAddressId = $selectedAddress['id'];
     $_SESSION['selected_address_id'] = $selectedAddressId;
 }
 
@@ -128,9 +143,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['place_order'])) {
         $validAddress = null;
 
         if (!$isPickupPost) {
-            $post_address_id_int = intval($post_address_id);
             foreach ($userAddresses as $a) {
-                if ((int)$a['id'] === $post_address_id_int) { $validAddress = $a; break; }
+                if ($a['id'] === $post_address_id) { $validAddress = $a; break; }
             }
         }
 
@@ -141,72 +155,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['place_order'])) {
         } elseif ($payment_method === 'mpesa' && empty($mpesa_phone)) {
             $order_error = 'Please enter the M-Pesa phone number.';
         } else {
-            // Payment status depends on method
-            if ($payment_method === 'mpesa') {
-                $payment_status = 'awaiting_payment'; // STK push fires automatically
-            } elseif ($payment_method === 'paybill') {
-                $payment_status = 'awaiting_payment'; // Customer pays manually
+            if ($payment_method === 'mpesa' || $payment_method === 'paybill') {
+                $payment_status = 'awaiting_payment';
             } else {
-                $payment_status = 'pending'; // Pay on delivery
+                $payment_status = 'pending';
             }
 
-            $pdo->beginTransaction();
-
-            // Stock locks
+            // Optimistic stock check
             $stock_error = false;
             foreach ($cartItems as $item) {
-                $lock = $pdo->prepare("SELECT stock, name FROM products WHERE id = ? FOR UPDATE");
-                $lock->execute([$item['product_id']]);
-                $row = $lock->fetch();
-                if (!$row || $row['stock'] < $item['quantity']) {
-                    $order_error = "Product '{$row['name']}' has insufficient stock.";
+                $p = $productsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($item['product_id'])]);
+                if (!$p || (int)($p['stock'] ?? 0) < $item['quantity']) {
+                    $name = $p['name'] ?? $item['name'];
+                    $order_error = "Product '{$name}' has insufficient stock.";
                     $stock_error = true;
                     break;
                 }
             }
 
             if ($stock_error) {
-                $pdo->rollBack();
+                // nothing to roll back
             } else {
-                // Shipping details
                 if ($isPickupPost) {
-                    $shipping_fee        = 0;
-                    $shipping_address    = 'WittyMart Headquarters, Nairobi CBD (Office Pickup)';
-                    $shipping_city       = 'Nairobi';
-                    $delivery_county     = '__PICKUP__';
-                    $delivery_phone      = $user['phone'] ?? '';
-                    $delivery_recipient  = $user_name ?: 'Customer';
-                    $address_id          = null;
+                    $shipping_fee          = 0;
+                    $shipping_address      = 'WittyMart Headquarters, Nairobi CBD (Office Pickup)';
+                    $shipping_city         = 'Nairobi';
+                    $delivery_county       = '__PICKUP__';
+                    $delivery_phone        = $user['phone'] ?? '';
+                    $delivery_recipient    = $user_name ?: 'Customer';
+                    $address_id            = null;
                     $delivery_instructions = 'Office Pickup — customer will collect at WittyMart HQ, Nairobi CBD.';
                 } else {
-                    $transportFee   = countyTransportFee($validAddress['county']);
-                    $shipping_fee   = $transportFee;
-                    $shipping_address = trim(
+                    $transportFee      = countyTransportFee($validAddress['county']);
+                    $shipping_fee      = $transportFee;
+                    $shipping_address  = trim(
                         $validAddress['address_line'] . ', ' .
                         $validAddress['county'] .
                         (!empty($validAddress['city']) ? ', ' . $validAddress['city'] : '')
                     );
-                    $shipping_city   = $validAddress['city'] ?? '';
-                    $delivery_county = $validAddress['county'];
-                    $delivery_phone  = $validAddress['phone'];
+                    $shipping_city     = $validAddress['city'] ?? '';
+                    $delivery_county   = $validAddress['county'];
+                    $delivery_phone    = $validAddress['phone'];
                     $delivery_recipient = $validAddress['recipient_name'];
-                    $address_id      = $validAddress['id'];
+                    $address_id        = $validAddress['id'];
                     $delivery_instructions = $validAddress['delivery_instructions'] ?? '';
                 }
 
                 $order_total = $totalAfterDiscount + $shipping_fee;
 
-                // Order number
+                // Unique order number
+                $ordersColl = $db->selectCollection('orders');
                 $order_number = null;
                 for ($i = 0; $i < 5; $i++) {
                     $candidate = 'ORD-' . date('Ymd') . '-' . str_pad(random_int(1, 99999), 5, '0', STR_PAD_LEFT);
-                    $check = $pdo->prepare("SELECT 1 FROM orders WHERE order_number = ?");
-                    $check->execute([$candidate]);
-                    if (!$check->fetchColumn()) { $order_number = $candidate; break; }
+                    if (!$ordersColl->findOne(['order_number' => $candidate])) {
+                        $order_number = $candidate; break;
+                    }
                 }
                 if (!$order_number) throw new Exception('Order number generation failed.');
 
-                // Paybill details (only for paybill method)
                 $paybill_number  = null;
                 $paybill_account = null;
                 if ($payment_method === 'paybill') {
@@ -214,95 +221,101 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['place_order'])) {
                     $paybill_account = $order_number;
                 }
 
-                // Insert order — note: coupon_code, coupon_discount, paybill_* now included
-                $stmt = $pdo->prepare("
-                    INSERT INTO orders
-                    (user_id, order_number, total, shipping_fee, status,
-                     payment_method, payment_status, shipping_address, shipping_city,
-                     delivery_instructions, delivery_county, delivery_phone,
-                     delivery_recipient, address_id, mpesa_phone,
-                     coupon_code, coupon_discount,
-                     paybill_number, paybill_account,
-                     created_at)
-                    VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-                ");
-                $stmt->execute([
-                    $user_id, $order_number, $order_total, $shipping_fee,
-                    $payment_method, $payment_status,
-                    $shipping_address, $shipping_city,
-                    $delivery_instructions,
-                    $delivery_county, $delivery_phone,
-                    $delivery_recipient, $address_id,
-                    $mpesa_phone ?: null,
-                    $couponCode ?: null,
-                    $discount > 0 ? $discount : null,
-                    $paybill_number,
-                    $paybill_account
+                $result = $ordersColl->insertOne([
+                    'user_id'               => $user_id,
+                    'order_number'          => $order_number,
+                    'total'                 => (float)$order_total,
+                    'shipping_fee'          => (float)$shipping_fee,
+                    'status'                => 'pending',
+                    'payment_method'        => $payment_method,
+                    'payment_status'        => $payment_status,
+                    'shipping_address'      => $shipping_address,
+                    'shipping_city'         => $shipping_city,
+                    'delivery_instructions' => $delivery_instructions,
+                    'delivery_county'       => $delivery_county,
+                    'delivery_phone'        => $delivery_phone,
+                    'delivery_recipient'    => $delivery_recipient,
+                    'address_id'            => $address_id,
+                    'mpesa_phone'           => $mpesa_phone ?: null,
+                    'coupon_code'           => $couponCode ?: null,
+                    'coupon_discount'       => $discount > 0 ? (float)$discount : null,
+                    'paybill_number'        => $paybill_number,
+                    'paybill_account'       => $paybill_account,
+                    'created_at'            => new MongoDB\BSON\UTCDateTime(),
                 ]);
-                $order_id = $pdo->lastInsertId();
+                $order_id = (string)$result->getInsertedId();
 
-                // Items
-                $stmtItem  = $pdo->prepare("
-                    INSERT INTO order_items
-                    (order_id, product_id, product_name, quantity, price, total)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ");
-                $stmtStock = $pdo->prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?");
-
+                // Order items + decrement stock
+                $itemsColl = $db->selectCollection('order_items');
+                $orderItemsBatch = [];
                 foreach ($cartItems as $item) {
                     $item_total = $item['price'] * $item['quantity'];
-                    $stmtItem->execute([
-                        $order_id, $item['product_id'], $item['name'],
-                        $item['quantity'], $item['price'], $item_total
-                    ]);
-                    $stmtStock->execute([$item['quantity'], $item['product_id'], $item['quantity']]);
-                    if ($stmtStock->rowCount() === 0) {
+                    $orderItemsBatch[] = [
+                        'order_id'     => $order_id,
+                        'product_id'   => $item['product_id'],
+                        'product_name' => $item['name'],
+                        'quantity'     => (int)$item['quantity'],
+                        'price'        => (float)$item['price'],
+                        'total'        => (float)$item_total,
+                    ];
+
+                    // Conditional decrement — only succeeds if stock is still sufficient
+                    $decr = $productsColl->updateOne(
+                        [
+                            '_id'   => new MongoDB\BSON\ObjectId($item['product_id']),
+                            'stock' => ['$gte' => (int)$item['quantity']],
+                        ],
+                        ['$inc' => ['stock' => -(int)$item['quantity']]]
+                    );
+                    if ($decr->getModifiedCount() === 0) {
                         throw new Exception("Stock changed for '{$item['name']}'.");
                     }
                 }
+                if (!empty($orderItemsBatch)) {
+                    $itemsColl->insertMany($orderItemsBatch);
+                }
 
-                // Coupon use — increment counter and log usage
+                // Coupon usage
                 if (!empty($_SESSION['coupon']['id'])) {
-                    $couponId    = (int)$_SESSION['coupon']['id'];
+                    $couponId    = $_SESSION['coupon']['id'];
                     $discountAmt = (float)($_SESSION['coupon']['discount'] ?? 0);
 
                     try {
-                        $pdo->prepare("
-                            UPDATE coupons
-                            SET used_count = COALESCE(used_count, 0) + 1
-                            WHERE id = ?
-                        ")->execute([$couponId]);
-                    } catch (PDOException $e) {
+                        $db->selectCollection('coupons')->updateOne(
+                            ['_id' => new MongoDB\BSON\ObjectId($couponId)],
+                            ['$inc' => ['used_count' => 1]]
+                        );
+                    } catch (Exception $e) {
                         error_log('Coupon increment failed: ' . $e->getMessage());
                     }
 
                     try {
-                        $pdo->prepare("
-                            INSERT INTO coupon_usages (coupon_id, user_id, order_id, discount_amount, used_at)
-                            VALUES (?, ?, ?, ?, NOW())
-                        ")->execute([$couponId, $user_id, $order_id, $discountAmt]);
-                    } catch (PDOException $e) {
+                        $db->selectCollection('coupon_usages')->insertOne([
+                            'coupon_id'       => $couponId,
+                            'user_id'         => $user_id,
+                            'order_id'        => $order_id,
+                            'discount_amount' => $discountAmt,
+                            'used_at'         => new MongoDB\BSON\UTCDateTime(),
+                        ]);
+                    } catch (Exception $e) {
                         error_log('Coupon usage log failed: ' . $e->getMessage());
                     }
                 }
 
                 // Clear cart
-                $pdo->prepare("DELETE FROM cart WHERE user_id = ?")->execute([$user_id]);
-
-                $pdo->commit();
+                $db->selectCollection('cart')->deleteMany(['user_id' => $user_id]);
 
                 logActivity('order_placed', 'Order #' . $order_number, $user_id, $user_name);
 
-                // Only M-Pesa triggers an STK push. Paybill is manual.
                 $stk_needed = ($payment_method === 'mpesa') && !empty($mpesa_phone);
 
-                $_SESSION['order_success']  = true;
-                $_SESSION['order_number']   = $order_number;
-                $_SESSION['order_id']       = $order_id;
-                $_SESSION['stk_needed']     = $stk_needed;
-                $_SESSION['stk_phone']      = $mpesa_phone;
-                $_SESSION['stk_amount']     = $order_total;
-                $_SESSION['stk_reference']  = 'ORD' . $order_id;
+                $_SESSION['order_success'] = true;
+                $_SESSION['order_number']  = $order_number;
+                $_SESSION['order_id']      = $order_id;
+                $_SESSION['stk_needed']    = $stk_needed;
+                $_SESSION['stk_phone']     = $mpesa_phone;
+                $_SESSION['stk_amount']    = $order_total;
+                $_SESSION['stk_reference'] = 'ORD' . $order_id;
 
                 unset($_SESSION['selected_address_id'], $_SESSION['coupon'], $_SESSION['delivery']);
 
@@ -311,7 +324,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['place_order'])) {
             }
         }
     } catch (Exception $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Checkout error: ' . $e->getMessage());
         $order_error = 'An error occurred while processing your order. Please try again.';
     }
@@ -335,44 +347,19 @@ $page_title = 'Checkout';
         .checkout-form h2, .order-summary h2 { margin-top: 0; margin-bottom: 20px; color: #333; display: flex; align-items: center; gap: 8px; }
         .order-summary h2 { border-bottom: 2px solid #f0f0f0; padding-bottom: 15px; }
 
-        .checkout-address {
-            background: #f0faf5; border: 2px solid #05573c;
-            border-radius: 10px; padding: 16px 18px;
-            margin-bottom: 20px; position: relative;
-        }
-        .checkout-address.pickup {
-            background: #d4edda; border-color: #28a745;
-        }
-        .checkout-address .addr-label {
-            display: inline-block; font-size: 11px; font-weight: 700;
-            padding: 2px 8px; border-radius: 10px;
-            background: #05573c; color: #fff;
-            margin-bottom: 8px; text-transform: uppercase;
-        }
+        .checkout-address { background: #f0faf5; border: 2px solid #05573c; border-radius: 10px; padding: 16px 18px; margin-bottom: 20px; position: relative; }
+        .checkout-address.pickup { background: #d4edda; border-color: #28a745; }
+        .checkout-address .addr-label { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: #05573c; color: #fff; margin-bottom: 8px; text-transform: uppercase; }
         .checkout-address.pickup .addr-label { background: #28a745; }
         .checkout-address .addr-recipient { font-weight: 700; color: #222; font-size: 15px; margin-bottom: 4px; }
         .checkout-address .addr-line { color: #444; font-size: 14px; line-height: 1.6; }
         .checkout-address .addr-phone { color: #666; font-size: 13px; margin-top: 4px; }
-        .checkout-address .addr-instructions {
-            font-size: 13px; color: #666; font-style: italic;
-            margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cfe6dd;
-        }
-        .checkout-address .change-addr-link {
-            position: absolute; top: 14px; right: 16px;
-            font-size: 13px; font-weight: 600;
-            color: #05573c; text-decoration: none;
-        }
+        .checkout-address .addr-instructions { font-size: 13px; color: #666; font-style: italic; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #cfe6dd; }
+        .checkout-address .change-addr-link { position: absolute; top: 14px; right: 16px; font-size: 13px; font-weight: 600; color: #05573c; text-decoration: none; }
         .checkout-address.pickup .change-addr-link { color: #155724; }
 
-        .payment-methods {
-            display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-            gap: 12px; margin-top: 8px;
-        }
-        .payment-methods label {
-            display: flex; flex-direction: column; align-items: center; gap: 6px;
-            padding: 14px 16px; border: 2px solid #e0e0e0; border-radius: 10px;
-            cursor: pointer; transition: all 0.2s; text-align: center;
-        }
+        .payment-methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-top: 8px; }
+        .payment-methods label { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 16px; border: 2px solid #e0e0e0; border-radius: 10px; cursor: pointer; transition: all 0.2s; text-align: center; }
         .payment-methods label:hover { border-color: #05573c; }
         .payment-methods label.selected { border-color: #05573c; background: #f0faf5; }
         .payment-methods input[type=radio] { display: none; }
@@ -382,21 +369,10 @@ $page_title = 'Checkout';
 
         .form-group { margin-bottom: 18px; }
         .form-group label { display: block; margin-bottom: 6px; font-weight: 600; color: #555; font-size: 14px; }
-        .form-group input[type=text], .form-group input[type=tel] {
-            width: 100%; padding: 12px 14px;
-            border: 2px solid #e0e0e0; border-radius: 8px;
-            font-size: 14px; transition: all 0.2s;
-        }
+        .form-group input[type=text], .form-group input[type=tel] { width: 100%; padding: 12px 14px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 14px; transition: all 0.2s; }
         .form-group input:focus { outline: none; border-color: #05573c; box-shadow: 0 0 0 3px rgba(5,87,60,0.1); }
 
-        .btn-place-order {
-            width: 100%; padding: 15px;
-            background: #05573c; color: #fff; border: none;
-            border-radius: 8px; font-size: 17px; font-weight: 700;
-            cursor: pointer; margin-top: 10px;
-            display: flex; align-items: center; justify-content: center; gap: 10px;
-            transition: all 0.2s;
-        }
+        .btn-place-order { width: 100%; padding: 15px; background: #05573c; color: #fff; border: none; border-radius: 8px; font-size: 17px; font-weight: 700; cursor: pointer; margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; transition: all 0.2s; }
         .btn-place-order:hover:not(:disabled) { background: #03402c; }
         .btn-place-order:disabled { opacity: 0.7; cursor: not-allowed; }
 
@@ -412,37 +388,13 @@ $page_title = 'Checkout';
         .order-totals .total-row { display: flex; justify-content: space-between; padding: 8px 0; font-size: 15px; color: #555; }
         .order-totals .total-row.discount { color: #28a745; font-weight: 600; }
         .order-totals .total-row.pickup-row { color: #28a745; font-weight: 700; }
-        .order-totals .total-row.grand-total {
-            font-size: 20px; font-weight: 700; color: #05573c;
-            border-top: 2px solid #05573c;
-            padding-top: 15px; margin-top: 5px;
-        }
+        .order-totals .total-row.grand-total { font-size: 20px; font-weight: 700; color: #05573c; border-top: 2px solid #05573c; padding-top: 15px; margin-top: 5px; }
 
-        .alert-error {
-            padding: 15px 20px; border-radius: 8px; margin-bottom: 20px;
-            background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb;
-        }
+        .alert-error { padding: 15px 20px; border-radius: 8px; margin-bottom: 20px; background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
 
-        .mpesa-info {
-            background: #d1ecf1; color: #0c5460;
-            padding: 12px 14px; border-radius: 8px;
-            font-size: 13px; margin-top: 8px;
-            display: flex; gap: 8px; align-items: flex-start;
-        }
-        .mpesa-info.paybill {
-            background: #fff3cd;
-            color: #856404;
-            border-left: 4px solid #ffc107;
-        }
-        .paybill-details {
-            margin-top: 10px;
-            padding: 12px 14px;
-            background: #fff;
-            border-radius: 8px;
-            font-family: 'SF Mono', 'Courier New', monospace;
-            font-size: 13px;
-            line-height: 1.8;
-        }
+        .mpesa-info { background: #d1ecf1; color: #0c5460; padding: 12px 14px; border-radius: 8px; font-size: 13px; margin-top: 8px; display: flex; gap: 8px; align-items: flex-start; }
+        .mpesa-info.paybill { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
+        .paybill-details { margin-top: 10px; padding: 12px 14px; background: #fff; border-radius: 8px; font-family: 'SF Mono', 'Courier New', monospace; font-size: 13px; line-height: 1.8; }
         .paybill-details strong { color: #333; }
 
         @media (max-width: 992px) {
@@ -506,7 +458,7 @@ $page_title = 'Checkout';
 
                     <form method="POST" id="checkoutForm">
                         <input type="hidden" name="place_order" value="1">
-                        <input type="hidden" name="address_id" value="<?php echo $isPickup ? 'pickup' : (int)$selectedAddress['id']; ?>">
+                        <input type="hidden" name="address_id" value="<?php echo $isPickup ? 'pickup' : htmlspecialchars($selectedAddress['id']); ?>">
 
                         <div class="form-group">
                             <label>Payment Method <span style="color:#dc3545;">*</span></label>
@@ -532,7 +484,6 @@ $page_title = 'Checkout';
                             </div>
                         </div>
 
-                        <!-- M-PESA PHONE (only for STK push) -->
                         <div class="form-group" id="mpesaFields" style="display:none;">
                             <label>M-Pesa Phone Number <span style="color:#dc3545;">*</span></label>
                             <input type="tel" name="mpesa_phone" id="mpesaPhone" placeholder="07XX XXX XXX or +254 7XX XXX XXX">
@@ -545,7 +496,6 @@ $page_title = 'Checkout';
                             </div>
                         </div>
 
-                        <!-- PAYBILL INSTRUCTIONS (no STK push) -->
                         <div class="form-group" id="paybillFields" style="display:none;">
                             <label>Paybill Payment Instructions</label>
                             <div class="mpesa-info paybill">
@@ -639,7 +589,6 @@ $page_title = 'Checkout';
             const paybillFields = document.getElementById('paybillFields');
             const phone = document.getElementById('mpesaPhone');
 
-            // Reset
             mpesaFields.style.display = 'none';
             paybillFields.style.display = 'none';
             if (phone) phone.removeAttribute('required');
@@ -649,7 +598,6 @@ $page_title = 'Checkout';
                 if (phone) phone.setAttribute('required', 'required');
             } else if (m === 'paybill') {
                 paybillFields.style.display = 'block';
-                // No phone needed for paybill — customer pays manually
             }
         }
 
