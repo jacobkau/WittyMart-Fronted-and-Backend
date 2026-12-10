@@ -222,14 +222,14 @@ function hasRole($role) {
 function requireLogin() {
     if (!isLoggedIn()) {
         $_SESSION['redirect_after_login'] = $_SERVER['REQUEST_URI'] ?? null;
-        redirect('home.php');
+        redirect('login.php');
     }
 }
 
 function requireAdmin() {
     if (!isLoggedIn()) {
         $_SESSION['redirect_after_login'] = $_SERVER['REQUEST_URI'] ?? null;
-        redirect('home.php');
+        redirect('login.php');
     }
     if (!isAdmin()) {
         redirect('welcome.php');
