@@ -1,86 +1,87 @@
 <?php
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
-require_once 'includes/config.php';
+require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
-global $pdo;
-
-$message = '';
+$message     = '';
 $messageType = '';
 
-// ============================================
-// ACTIONS
-// ============================================
+$msgColl = $db->selectCollection('contact_us');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     $action = $_POST['action'];
-    $id     = intval($_POST['id'] ?? 0);
+    $id     = trim($_POST['id'] ?? '');
 
     try {
         if ($action === 'mark_read' && $id) {
-            $pdo->prepare("UPDATE contact_us SET status = 'read' WHERE id = ?")->execute([$id]);
-            $message = 'Message marked as read.';
+            $msgColl->updateOne(
+                ['_id' => new MongoDB\BSON\ObjectId($id)],
+                ['$set' => ['status' => 'read', 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+            );
+            $message     = 'Message marked as read.';
             $messageType = 'success';
         } elseif ($action === 'mark_unread' && $id) {
-            $pdo->prepare("UPDATE contact_us SET status = 'unread' WHERE id = ?")->execute([$id]);
-            $message = 'Message marked as unread.';
+            $msgColl->updateOne(
+                ['_id' => new MongoDB\BSON\ObjectId($id)],
+                ['$set' => ['status' => 'unread', 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
+            );
+            $message     = 'Message marked as unread.';
             $messageType = 'success';
         } elseif ($action === 'delete' && $id) {
-            $pdo->prepare("DELETE FROM contact_us WHERE id = ?")->execute([$id]);
-            $message = 'Message deleted.';
+            $msgColl->deleteOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+            $message     = 'Message deleted.';
             $messageType = 'success';
         } elseif ($action === 'mark_all_read') {
-            $stmt = $pdo->exec("UPDATE contact_us SET status = 'read' WHERE status = 'unread'");
-            $message = "Marked {$stmt} message(s) as read.";
+            $res         = $msgColl->updateMany(['status' => 'unread'], ['$set' => ['status' => 'read']]);
+            $message     = "Marked {$res->getModifiedCount()} message(s) as read.";
             $messageType = 'success';
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Contact action error: ' . $e->getMessage());
-        $message = 'Database error: ' . $e->getMessage();
+        $message     = 'Database error: ' . $e->getMessage();
         $messageType = 'error';
     }
 }
 
-// ============================================
-// EXPORT CSV
-// ============================================
+function formatContactDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('d M Y, H:i');
+    if ($ts) { $t = strtotime((string)$ts); return $t ? date('d M Y, H:i', $t) : '—'; }
+    return '—';
+}
+
 if (isset($_GET['export']) && $_GET['export'] === 'csv') {
     try {
-        $rows = $pdo->query("
-            SELECT id, name, email, message, status, created_at
-            FROM contact_us
-            ORDER BY created_at DESC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+        $cursor = $msgColl->find([], ['sort' => ['created_at' => -1]]);
 
         header('Content-Type: text/csv');
         header('Content-Disposition: attachment; filename="contact_messages_' . date('Ymd_His') . '.csv"');
         $out = fopen('php://output', 'w');
         fputcsv($out, ['ID', 'Name', 'Email', 'Message', 'Status', 'Received']);
-        foreach ($rows as $r) {
-            fputcsv($out, [$r['id'], $r['name'], $r['email'], $r['message'], $r['status'], $r['created_at']]);
+        foreach ($cursor as $r) {
+            fputcsv($out, [
+                (string)$r['_id'],
+                $r['name'] ?? '',
+                $r['email'] ?? '',
+                $r['message'] ?? '',
+                $r['status'] ?? 'unread',
+                formatContactDate($r['created_at'] ?? null),
+            ]);
         }
         fclose($out);
         exit;
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         error_log('Contact CSV export error: ' . $e->getMessage());
     }
 }
 
-// ============================================
-// FETCH MESSAGES
-// ============================================
 $messages = [];
 try {
-    $messages = $pdo->query("
-        SELECT *
-        FROM contact_us
-        ORDER BY 
-            CASE WHEN status = 'unread' THEN 0 ELSE 1 END,
-            created_at DESC
-    ")->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $e) {
+    $cursor = $msgColl->find([], ['sort' => ['status' => 1, 'created_at' => -1]]);
+    foreach ($cursor as $doc) {
+        $arr = (array)$doc;
+        $arr['id'] = (string)$doc['_id'];
+        $messages[] = $arr;
+    }
+} catch (Exception $e) {
     error_log('Contact fetch error: ' . $e->getMessage());
 }
 
@@ -88,14 +89,17 @@ $total       = count($messages);
 $unreadCount = 0;
 $readCount   = 0;
 $todayCount  = 0;
-$today       = date('Y-m-d');
+$todayStart  = strtotime('today');
+$todayEnd    = strtotime('tomorrow');
 
 foreach ($messages as $m) {
     if (($m['status'] ?? 'unread') === 'unread') $unreadCount++;
     else                                          $readCount++;
 
-    if (!empty($m['created_at']) && substr($m['created_at'], 0, 10) === $today) {
-        $todayCount++;
+    $created = $m['created_at'] ?? null;
+    if ($created instanceof MongoDB\BSON\UTCDateTime) {
+        $ts = $created->toDateTime()->getTimestamp();
+        if ($ts >= $todayStart && $ts < $todayEnd) $todayCount++;
     }
 }
 
@@ -111,103 +115,39 @@ $page_title = 'Contact Messages';
     <link rel="shortcut icon" href="images/logo.png" type="image/x-icon">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        .status-badge {
-            padding: 3px 10px;
-            border-radius: 12px;
-            font-size: 12px;
-            font-weight: 600;
-            color: #fff;
-            text-transform: capitalize;
-        }
+        .status-badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; color: #fff; text-transform: capitalize; }
         .status-unread { background: #fd7e14; }
         .status-read   { background: #6c757d; }
 
-        .table-toolbar {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-            padding: 14px;
-            background: #fafafa;
-            border-bottom: 1px solid #eee;
-        }
-        .search-box {
-            display: flex; align-items: center; gap: 10px;
-            background: #fff; padding: 6px 14px;
-            border-radius: 8px; border: 1px solid #ddd;
-            flex: 1; min-width: 240px; max-width: 420px;
-        }
-        .search-box input {
-            border: none; background: transparent; padding: 8px 0;
-            outline: none; width: 100%; font-size: 14px;
-        }
+        .table-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; background: #fafafa; border-bottom: 1px solid #eee; }
+        .search-box { display: flex; align-items: center; gap: 10px; background: #fff; padding: 6px 14px; border-radius: 8px; border: 1px solid #ddd; flex: 1; min-width: 240px; max-width: 420px; }
+        .search-box input { border: none; background: transparent; padding: 8px 0; outline: none; width: 100%; font-size: 14px; }
         .filter-controls { display: flex; gap: 10px; flex-wrap: wrap; }
-        .filter-controls select {
-            padding: 8px 12px; border-radius: 6px; border: 1px solid #ddd;
-            background: #fff; font-size: 13px; cursor: pointer;
-        }
+        .filter-controls select { padding: 8px 12px; border-radius: 6px; border: 1px solid #ddd; background: #fff; font-size: 13px; cursor: pointer; }
 
-        .stats-row {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-            gap: 12px;
-            padding: 14px;
-            background: #fff;
-            border-bottom: 1px solid #eee;
-        }
-        .stat-card {
-            background: #f8f9fa; padding: 12px 16px;
-            border-radius: 8px; border-left: 4px solid #05573c;
-        }
-        .stat-card .stat-label {
-            font-size: 11px; text-transform: uppercase;
-            letter-spacing: .5px; color: #888; margin-bottom: 4px;
-        }
+        .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding: 14px; background: #fff; border-bottom: 1px solid #eee; }
+        .stat-card { background: #f8f9fa; padding: 12px 16px; border-radius: 8px; border-left: 4px solid #05573c; }
+        .stat-card .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #888; margin-bottom: 4px; }
         .stat-card .stat-value { font-size: 22px; font-weight: 700; color: #333; }
         .stat-card.warning { border-left-color: #fd7e14; }
         .stat-card.muted   { border-left-color: #6c757d; }
         .stat-card.info    { border-left-color: #17a2b8; }
 
-        .results-info {
-            padding: 10px 14px;
-            background: #fafafa;
-            border-bottom: 1px solid #eee;
-            font-size: 13px; color: #666;
-        }
+        .results-info { padding: 10px 14px; background: #fafafa; border-bottom: 1px solid #eee; font-size: 13px; color: #666; }
         .results-info strong { color: #05573c; }
 
         .msg-row { cursor: pointer; transition: background .15s ease; }
         .msg-row:hover { background: #f8f9fa; }
         .msg-row.unread { font-weight: 600; }
-        .msg-row.unread td:nth-child(2)::before {
-            content: '●';
-            color: #fd7e14;
-            margin-right: 6px;
-            font-size: 10px;
-        }
+        .msg-row.unread td:nth-child(2)::before { content: '●'; color: #fd7e14; margin-right: 6px; font-size: 10px; }
         .msg-row td { vertical-align: top; }
 
-        .msg-preview {
-            color: #555;
-            font-size: 13px;
-            max-width: 380px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
-        }
-
+        .msg-preview { color: #555; font-size: 13px; max-width: 380px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
         .msg-name { color: #222; }
         .msg-email { font-size: 12px; color: #666; font-family: 'SF Mono', 'Courier New', monospace; }
         .msg-time  { font-size: 12px; color: #888; white-space: nowrap; }
 
-        .btn-sm {
-            background: #f0f0f0; color: #333;
-            border: none; padding: 5px 9px;
-            border-radius: 4px; cursor: pointer; font-size: 11px;
-        }
+        .btn-sm { background: #f0f0f0; color: #333; border: none; padding: 5px 9px; border-radius: 4px; cursor: pointer; font-size: 11px; }
         .btn-sm:hover { background: #e0e0e0; }
         .btn-sm.danger { background: #dc3545; color: #fff; }
         .btn-sm.danger:hover { background: #c82333; }
@@ -216,69 +156,22 @@ $page_title = 'Contact Messages';
         .btn-sm.success { background: #28a745; color: #fff; }
         .btn-sm.success:hover { background: #218838; }
 
-        .export-btn {
-            display: inline-flex; align-items: center; gap: 8px;
-            padding: 8px 16px; background: #05573c; color: #fff;
-            border-radius: 6px; text-decoration: none;
-            font-weight: 600; font-size: 13px;
-            border: none; cursor: pointer; font-family: inherit;
-        }
+        .export-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: #05573c; color: #fff; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 13px; border: none; cursor: pointer; font-family: inherit; }
         .export-btn:hover { background: #03402c; }
         .export-btn.secondary { background: #6c757d; }
         .export-btn.secondary:hover { background: #5a6268; }
 
-        /* ===== MODAL ===== */
-        .modal-overlay {
-            display: none;
-            position: fixed; inset: 0;
-            background: rgba(0,0,0,0.6);
-            z-index: 9999;
-            justify-content: center; align-items: center;
-            padding: 20px;
-        }
+        .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 9999; justify-content: center; align-items: center; padding: 20px; }
         .modal-overlay.active { display: flex; }
-        .modal-box {
-            background: #fff;
-            border-radius: 12px;
-            max-width: 620px;
-            width: 100%;
-            max-height: 90vh;
-            overflow-y: auto;
-            padding: 28px;
-            position: relative;
-        }
-        .modal-box .close-x {
-            position: absolute; top: 14px; right: 16px;
-            background: none; border: none;
-            font-size: 24px; cursor: pointer; color: #888;
-        }
+        .modal-box { background: #fff; border-radius: 12px; max-width: 620px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 28px; position: relative; }
+        .modal-box .close-x { position: absolute; top: 14px; right: 16px; background: none; border: none; font-size: 24px; cursor: pointer; color: #888; }
         .modal-box h2 { margin: 0 0 6px; font-size: 20px; color: #222; }
         .modal-box .from-email { color: #666; font-size: 13px; margin-bottom: 16px; }
-        .modal-box .msg-body {
-            background: #f8f9fa; padding: 16px 18px;
-            border-radius: 10px; font-size: 14px;
-            line-height: 1.6; color: #333;
-            white-space: pre-wrap;
-            margin-bottom: 20px;
-        }
-        .modal-actions {
-            display: flex; gap: 10px;
-            justify-content: flex-end; flex-wrap: wrap;
-        }
-        .btn-reply {
-            display: inline-flex; align-items: center; gap: 8px;
-            padding: 10px 18px; background: #05573c; color: #fff;
-            border-radius: 8px; text-decoration: none;
-            font-weight: 600; font-size: 13px;
-        }
+        .modal-box .msg-body { background: #f8f9fa; padding: 16px 18px; border-radius: 10px; font-size: 14px; line-height: 1.6; color: #333; white-space: pre-wrap; margin-bottom: 20px; }
+        .modal-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+        .btn-reply { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; background: #05573c; color: #fff; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 13px; }
         .btn-reply:hover { background: #03402c; }
-        .btn-secondary-modal {
-            display: inline-flex; align-items: center; gap: 8px;
-            padding: 10px 18px; background: #f0f0f0; color: #333;
-            border-radius: 8px; border: none;
-            font-weight: 600; font-size: 13px; cursor: pointer;
-            font-family: inherit;
-        }
+        .btn-secondary-modal { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; background: #f0f0f0; color: #333; border-radius: 8px; border: none; font-weight: 600; font-size: 13px; cursor: pointer; font-family: inherit; }
     </style>
 </head>
 <body>
@@ -379,24 +272,24 @@ $page_title = 'Contact Messages';
                                                 </span>
                                             </td>
                                             <td>
-                                                <div class="msg-name"><?php echo htmlspecialchars($m['name']); ?></div>
-                                                <div class="msg-email"><?php echo htmlspecialchars($m['email']); ?></div>
+                                                <div class="msg-name"><?php echo htmlspecialchars($m['name'] ?? ''); ?></div>
+                                                <div class="msg-email"><?php echo htmlspecialchars($m['email'] ?? ''); ?></div>
                                             </td>
                                             <td>
-                                                <div class="msg-preview"><?php echo htmlspecialchars($m['message']); ?></div>
+                                                <div class="msg-preview"><?php echo htmlspecialchars($m['message'] ?? ''); ?></div>
                                             </td>
                                             <td class="msg-time">
-                                                <?php echo htmlspecialchars(date('d M Y, H:i', strtotime($m['created_at']))); ?>
+                                                <?php echo formatContactDate($m['created_at'] ?? null); ?>
                                             </td>
                                             <td>
                                                 <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                                                    <button class="btn-sm info" title="View" onclick="viewMessage(<?php echo (int)$m['id']; ?>)">
+                                                    <button class="btn-sm info" title="View" onclick="viewMessage('<?php echo htmlspecialchars($m['id'], ENT_QUOTES); ?>')">
                                                         <i class="fas fa-eye"></i> View
                                                     </button>
                                                     <?php if ($isUnread): ?>
                                                         <form method="POST" style="display:inline;">
                                                             <input type="hidden" name="action" value="mark_read">
-                                                            <input type="hidden" name="id" value="<?php echo (int)$m['id']; ?>">
+                                                            <input type="hidden" name="id" value="<?php echo htmlspecialchars($m['id']); ?>">
                                                             <button type="submit" class="btn-sm success" title="Mark read">
                                                                 <i class="fas fa-check"></i>
                                                             </button>
@@ -404,7 +297,7 @@ $page_title = 'Contact Messages';
                                                     <?php endif; ?>
                                                     <form method="POST" style="display:inline;" onsubmit="return confirm('Delete this message?');">
                                                         <input type="hidden" name="action" value="delete">
-                                                        <input type="hidden" name="id" value="<?php echo (int)$m['id']; ?>">
+                                                        <input type="hidden" name="id" value="<?php echo htmlspecialchars($m['id']); ?>">
                                                         <button type="submit" class="btn-sm danger" title="Delete">
                                                             <i class="fas fa-trash"></i>
                                                         </button>
@@ -413,17 +306,16 @@ $page_title = 'Contact Messages';
                                             </td>
                                         </tr>
 
-                                        <!-- Hidden data for the modal -->
-                                        <script type="application/json" id="msg-data-<?php echo (int)$m['id']; ?>">
+                                        <script type="application/json" id="msg-data-<?php echo htmlspecialchars($m['id']); ?>">
                                             <?php
                                                 echo json_encode([
                                                     'id'      => $m['id'],
-                                                    'name'    => $m['name'],
-                                                    'email'   => $m['email'],
-                                                    'message' => $m['message'],
+                                                    'name'    => $m['name'] ?? '',
+                                                    'email'   => $m['email'] ?? '',
+                                                    'message' => $m['message'] ?? '',
                                                     'status'  => $m['status'] ?? 'unread',
-                                                    'created' => date('d M Y, H:i', strtotime($m['created_at']))
-                                                ]);
+                                                    'created' => formatContactDate($m['created_at'] ?? null),
+                                                ], JSON_HEX_APOS | JSON_HEX_QUOT);
                                             ?>
                                         </script>
                                     <?php endforeach; ?>
@@ -441,7 +333,6 @@ $page_title = 'Contact Messages';
         </main>
     </div>
 
-    <!-- Message View Modal -->
     <div class="modal-overlay" id="msgModal" onclick="if(event.target===this) closeModal()">
         <div class="modal-box">
             <button class="close-x" onclick="closeModal()">&times;</button>
