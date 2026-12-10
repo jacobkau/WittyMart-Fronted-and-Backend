@@ -71,7 +71,7 @@ try {
     error_log('Database connected successfully to MongoDB');
 } catch (Exception $e) {
     error_log('Database connection failed: ' . $e->getMessage());
-    die('Database connection error: ' . $e->getMessage());
+    die('MongoDB Error: ' . $e->getMessage()); 
 }
 
 // ============================================
