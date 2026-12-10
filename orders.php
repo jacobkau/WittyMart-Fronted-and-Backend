@@ -9,45 +9,60 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = $_SESSION['user_id'];
 
-// Invoice download
 if (isset($_GET['invoice'])) {
-    $order_id = intval($_GET['invoice']);
-    $stmt = $pdo->prepare("SELECT * FROM orders WHERE id = ? AND user_id = ?");
-    $stmt->execute([$order_id, $user_id]);
-    $order = $stmt->fetch();
+    $invoice_id = trim($_GET['invoice']);
+    $order = null;
+
+    try {
+        $order = $db->selectCollection('orders')->findOne([
+            '_id'     => new MongoDB\BSON\ObjectId($invoice_id),
+            'user_id' => $user_id,
+        ]);
+    } catch (Exception $e) {
+        error_log('Invoice lookup: ' . $e->getMessage());
+    }
 
     if ($order) {
-        $stmt = $pdo->prepare("SELECT * FROM order_items WHERE order_id = ?");
-        $stmt->execute([$order_id]);
-        $items = $stmt->fetchAll();
+        $items = [];
+        $cursor = $db->selectCollection('order_items')->find(['order_id' => (string)$order['_id']]);
+        foreach ($cursor as $it) { $items[] = (array)$it; }
 
         $pdf = generateInvoicePDF($order, $items, getCurrentUser());
 
         header('Content-Type: application/pdf');
-        header('Content-Disposition: attachment; filename="invoice-' . $order['order_number'] . '.pdf"');
+        header('Content-Disposition: attachment; filename="invoice-' . ($order['order_number'] ?? 'order') . '.pdf"');
         header('Content-Length: ' . strlen($pdf));
         echo $pdf;
         exit();
-    } else {
-        header('Location: orders.php');
-        exit();
     }
+
+    header('Location: orders.php');
+    exit();
 }
 
-
-// List orders
 $orders = [];
 try {
-    $stmt = $pdo->prepare("
-        SELECT o.*, 
-               (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
-        FROM orders o
-        WHERE o.user_id = ?
-        ORDER BY o.created_at DESC
-    ");
-    $stmt->execute([$user_id]);
-    $orders = $stmt->fetchAll();
-} catch (PDOException $e) { error_log('Orders load: '.$e->getMessage()); }
+    $cursor = $db->selectCollection('orders')->find(
+        ['user_id' => $user_id],
+        ['sort' => ['created_at' => -1]]
+    );
+
+    $itemsColl = $db->selectCollection('order_items');
+    foreach ($cursor as $o) {
+        $orderArr = (array)$o;
+        $orderArr['id'] = (string)$o['_id'];
+        $orderArr['item_count'] = $itemsColl->countDocuments(['order_id' => (string)$o['_id']]);
+        $orders[] = $orderArr;
+    }
+} catch (Exception $e) {
+    error_log('Orders load: ' . $e->getMessage());
+}
+
+function formatOrderDate($ts) {
+    if ($ts instanceof MongoDB\BSON\UTCDateTime) return $ts->toDateTime()->format('M d, Y · H:i');
+    if ($ts) return date('M d, Y · H:i', strtotime((string)$ts));
+    return '';
+}
 
 $page_title = 'My Orders';
 ?>
@@ -107,14 +122,14 @@ $page_title = 'My Orders';
                 <?php foreach ($orders as $o): ?>
                     <div class="order-card">
                         <div class="info">
-                            <div class="num">#<?php echo htmlspecialchars($o['order_number']); ?></div>
+                            <div class="num">#<?php echo htmlspecialchars($o['order_number'] ?? ''); ?></div>
                             <div class="meta">
-                                Placed <?php echo date('M d, Y · H:i', strtotime($o['created_at'])); ?>
-                                · <?php echo (int)$o['item_count']; ?> item<?php echo $o['item_count'] == 1 ? '' : 's'; ?>
+                                Placed <?php echo formatOrderDate($o['created_at'] ?? null); ?>
+                                · <?php echo (int)($o['item_count'] ?? 0); ?> item<?php echo ($o['item_count'] ?? 0) == 1 ? '' : 's'; ?>
                             </div>
                             <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
-                                <span class="status-pill st-<?php echo htmlspecialchars($o['status']); ?>">
-                                    <?php echo htmlspecialchars($o['status']); ?>
+                                <span class="status-pill st-<?php echo htmlspecialchars($o['status'] ?? 'pending'); ?>">
+                                    <?php echo htmlspecialchars($o['status'] ?? 'pending'); ?>
                                 </span>
                                 <?php if (!empty($o['payment_status'])): ?>
                                     <span class="status-badge pay-<?php echo $o['payment_status'] === 'paid' ? 'paid' : ($o['payment_status'] === 'awaiting_payment' ? 'awaiting' : 'pending'); ?>">
@@ -123,12 +138,12 @@ $page_title = 'My Orders';
                                 <?php endif; ?>
                             </div>
                         </div>
-                        <div class="total">Ksh <?php echo number_format($o['total'], 0); ?></div>
+                        <div class="total">Ksh <?php echo number_format((float)($o['total'] ?? 0), 0); ?></div>
                         <div class="order-actions">
-                            <a href="track_order.php?order=<?php echo urlencode($o['order_number']); ?>" class="btn-track">
+                            <a href="track_order.php?order=<?php echo urlencode($o['order_number'] ?? ''); ?>" class="btn-track">
                                 <i class="fas fa-map-marker-alt"></i> Track
                             </a>
-                            <a href="orders.php?invoice=<?php echo (int)$o['id']; ?>" class="btn-invoice">
+                            <a href="orders.php?invoice=<?php echo urlencode($o['id']); ?>" class="btn-invoice">
                                 <i class="fas fa-file-pdf"></i> Invoice
                             </a>
                         </div>
