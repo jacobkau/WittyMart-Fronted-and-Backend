@@ -234,7 +234,7 @@ if (!function_exists('requireAdmin')) {
     function requireAdmin() {
         if (!isLoggedIn()) {
             $_SESSION['redirect_after_login'] = $_SERVER['REQUEST_URI'] ?? null;
-            redirect('../login.php');
+            redirect('../admin/login.php');
         }
         if (!isAdmin()) {
             redirect('../welcome.php');
