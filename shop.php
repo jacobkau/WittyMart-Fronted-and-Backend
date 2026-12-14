@@ -53,11 +53,9 @@ try {
         $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
     }
 
-    $total_pages = max(1, (int)ceil($total_products / $per_page));
-    if ($page > $total_pages) {
-        $page   = $total_pages;
-        $offset = ($page - 1) * $per_page;
-    }
+    $total_pages = (int)max(1, ceil($total_products / $per_page));
+    $page        = (int)max(1, min((int)$page, $total_pages));
+    $offset      = (int)(($page - 1) * $per_page);
 
     $cursor = $productsColl->find($filter, [
         'sort'  => $sortSpec,
@@ -143,9 +141,15 @@ if ($isLoggedIn) {
 
 function wmShopUrl($pageNum) {
     $params = $_GET;
-    $params['page'] = $pageNum;
+    $params['page'] = (int)$pageNum;
     return '?' . http_build_query($params);
 }
+
+$total_products = (int)$total_products;
+$total_pages    = (int)$total_pages;
+$page           = (int)$page;
+$offset         = (int)$offset;
+$per_page       = (int)$per_page;
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -670,12 +674,7 @@ function wmShopUrl($pageNum) {
             color: #05573c !important;
             background: #e8f5f0 !important;
         }
-        a.wm-page-link.wm-active {
-            background: #05573c !important;
-            border-color: #05573c !important;
-            color: #fff !important;
-            box-shadow: 0 2px 8px rgba(5, 87, 60, 0.25) !important;
-        }
+        a.wm-page-link.wm-active,
         span.wm-page-link.wm-active {
             background: #05573c !important;
             border-color: #05573c !important;
@@ -922,10 +921,10 @@ function wmShopUrl($pageNum) {
                 </div>
 
                 <?php
-                $startP = max(1, $page - 2);
-                $endP   = min($total_pages, $page + 2);
-                $rangeStart = min($offset + 1, $total_products);
-                $rangeEnd   = min($offset + $per_page, $total_products);
+                $startP = (int)max(1, $page - 2);
+                $endP   = (int)min($total_pages, $page + 2);
+                $rangeStart = (int)min($offset + 1, $total_products);
+                $rangeEnd   = (int)min($offset + $per_page, $total_products);
                 ?>
                 <div class="wm-pagination">
                     <div class="wm-page-info">
@@ -933,7 +932,7 @@ function wmShopUrl($pageNum) {
                     </div>
                     <div class="wm-page-links">
                         <?php if ($page > 1): ?>
-                            <a href="<?php echo htmlspecialchars(wmShopUrl($page - 1)); ?>" class="wm-page-link" aria-label="Previous page"><i class="fas fa-chevron-left"></i></a>
+                            <a href="<?php echo htmlspecialchars(wmShopUrl((int)($page - 1))); ?>" class="wm-page-link" aria-label="Previous page"><i class="fas fa-chevron-left"></i></a>
                         <?php else: ?>
                             <span class="wm-page-link wm-disabled" aria-label="Previous page"><i class="fas fa-chevron-left"></i></span>
                         <?php endif; ?>
@@ -943,21 +942,21 @@ function wmShopUrl($pageNum) {
                             <?php if ($startP > 2): ?><span class="wm-page-ellipsis">…</span><?php endif; ?>
                         <?php endif; ?>
 
-                        <?php for ($i = $startP; $i <= $endP; $i++): ?>
-                            <?php if ($i === $page): ?>
-                                <span class="wm-page-link wm-active"><?php echo $i; ?></span>
+                        <?php for ($i = (int)$startP; $i <= (int)$endP; $i++): ?>
+                            <?php if ($i === (int)$page): ?>
+                                <span class="wm-page-link wm-active"><?php echo (int)$i; ?></span>
                             <?php else: ?>
-                                <a href="<?php echo htmlspecialchars(wmShopUrl($i)); ?>" class="wm-page-link"><?php echo $i; ?></a>
+                                <a href="<?php echo htmlspecialchars(wmShopUrl((int)$i)); ?>" class="wm-page-link"><?php echo (int)$i; ?></a>
                             <?php endif; ?>
                         <?php endfor; ?>
 
                         <?php if ($endP < $total_pages): ?>
-                            <?php if ($endP < $total_pages - 1): ?><span class="wm-page-ellipsis">…</span><?php endif; ?>
-                            <a href="<?php echo htmlspecialchars(wmShopUrl($total_pages)); ?>" class="wm-page-link"><?php echo $total_pages; ?></a>
+                            <?php if ($endP < ((int)$total_pages - 1)): ?><span class="wm-page-ellipsis">…</span><?php endif; ?>
+                            <a href="<?php echo htmlspecialchars(wmShopUrl((int)$total_pages)); ?>" class="wm-page-link"><?php echo (int)$total_pages; ?></a>
                         <?php endif; ?>
 
                         <?php if ($page < $total_pages): ?>
-                            <a href="<?php echo htmlspecialchars(wmShopUrl($page + 1)); ?>" class="wm-page-link" aria-label="Next page"><i class="fas fa-chevron-right"></i></a>
+                            <a href="<?php echo htmlspecialchars(wmShopUrl((int)($page + 1))); ?>" class="wm-page-link" aria-label="Next page"><i class="fas fa-chevron-right"></i></a>
                         <?php else: ?>
                             <span class="wm-page-link wm-disabled" aria-label="Next page"><i class="fas fa-chevron-right"></i></span>
                         <?php endif; ?>
