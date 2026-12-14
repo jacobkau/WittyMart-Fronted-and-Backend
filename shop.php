@@ -1,17 +1,65 @@
 <?php
 require_once 'includes/config.php';
 
+$search        = trim($_GET['q'] ?? '');
+$filter_cat    = trim($_GET['category'] ?? '');
+$sort          = $_GET['sort'] ?? 'default';
+$stock_only    = isset($_GET['in_stock']) && $_GET['in_stock'] === '1';
+$page          = max(1, intval($_GET['page'] ?? 1));
+$per_page      = 12;
+$offset        = ($page - 1) * $per_page;
+
 $products = [];
+$total_products = 0;
+$total_pages = 1;
+
 try {
-    // Deterministic sort with _id tie-breaker so products never shift across queries
-    $cursor = $db->selectCollection('products')->find(
-        ['$or' => [['status' => 'active'], ['status' => null]]],
-        ['sort' => ['created_at' => -1, '_id' => -1]]
-    );
+    $productsColl  = $db->selectCollection('products');
+    $catsColl      = $db->selectCollection('categories');
+    $suppliersColl = $db->selectCollection('suppliers');
+
+    $and = [['$or' => [['status' => 'active'], ['status' => null]]]];
+
+    if ($search !== '') {
+        $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
+        $and[] = ['$or' => [
+            ['name'        => $regex],
+            ['description' => $regex],
+            ['sku'         => $regex],
+        ]];
+    }
+
+    if ($filter_cat !== '') {
+        $and[] = ['category_id' => (string)$filter_cat];
+    }
+
+    if ($stock_only) {
+        $and[] = ['stock' => ['$gt' => 0]];
+    }
+
+    $filter = ['$and' => $and];
+
+    switch ($sort) {
+        case 'price_low':  $sortSpec = ['price' => 1, '_id' => 1]; break;
+        case 'price_high': $sortSpec = ['price' => -1, '_id' => 1]; break;
+        case 'name_asc':   $sortSpec = ['name' => 1, '_id' => 1]; break;
+        default:           $sortSpec = ['created_at' => -1, '_id' => -1]; break;
+    }
+
+    $total_products = $productsColl->countDocuments($filter);
+    $total_pages    = max(1, (int)ceil($total_products / $per_page));
+    if ($page > $total_pages) {
+        $page   = $total_pages;
+        $offset = ($page - 1) * $per_page;
+    }
+
+    $cursor = $productsColl->find($filter, [
+        'sort'  => $sortSpec,
+        'skip'  => $offset,
+        'limit' => $per_page,
+    ]);
 
     $catNames = [];
-    $catsColl = $db->selectCollection('categories');
-    $suppliersColl = $db->selectCollection('suppliers');
     $supNames = [];
 
     foreach ($cursor as $p) {
@@ -52,6 +100,14 @@ try {
     $products = [];
 }
 
+$allCategories = [];
+try {
+    $cursor = $db->selectCollection('categories')->find([], ['sort' => ['name' => 1]]);
+    foreach ($cursor as $c) {
+        $allCategories[] = ['id' => (string)$c['_id'], 'name' => $c['name'] ?? ''];
+    }
+} catch (Exception $e) {}
+
 $isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
 
 $wishlistIds = [];
@@ -62,7 +118,6 @@ if ($isLoggedIn) {
             if (!empty($w['product_id'])) $wishlistIds[] = (string)$w['product_id'];
         }
     } catch (Exception $e) {
-        error_log('Get wishlist error: ' . $e->getMessage());
         $wishlistIds = [];
     }
 }
@@ -76,9 +131,17 @@ if ($isLoggedIn) {
             if ($pid !== '') $cartQuantities[$pid] = intval($row['quantity'] ?? 0);
         }
     } catch (Exception $e) {
-        error_log('Get cart quantities error: ' . $e->getMessage());
         $cartQuantities = [];
     }
+}
+
+function buildShopQuery($overrides = []) {
+    $params = $_GET;
+    foreach ($overrides as $k => $v) {
+        if ($v === null || $v === '') unset($params[$k]);
+        else $params[$k] = $v;
+    }
+    return http_build_query($params);
 }
 ?>
 <!DOCTYPE html>
@@ -120,7 +183,6 @@ if ($isLoggedIn) {
             padding: 24px 20px 60px;
         }
 
-        /* ---------- Page Header ---------- */
         .shop-header {
             display: flex;
             justify-content: space-between;
@@ -154,7 +216,6 @@ if ($isLoggedIn) {
         }
         .shop-count-pill strong { color: var(--brand); }
 
-        /* ---------- Toolbar ---------- */
         .shop-toolbar {
             background: var(--card);
             border: 1px solid var(--line);
@@ -197,24 +258,6 @@ if ($isLoggedIn) {
             background: #fff;
             box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.12);
         }
-        .search-box .clear-btn {
-            position: absolute;
-            right: 8px;
-            top: 50%;
-            transform: translateY(-50%);
-            width: 24px;
-            height: 24px;
-            border-radius: 50%;
-            border: none;
-            background: #e5e7eb;
-            color: #6b7280;
-            cursor: pointer;
-            display: none;
-            align-items: center;
-            justify-content: center;
-            font-size: 11px;
-        }
-        .search-box .clear-btn.visible { display: flex; }
 
         .filter-select {
             padding: 10px 34px 10px 14px;
@@ -232,12 +275,8 @@ if ($isLoggedIn) {
             appearance: none;
             -webkit-appearance: none;
             min-width: 140px;
-            transition: border-color 0.2s ease;
         }
-        .filter-select:focus {
-            outline: none;
-            border-color: var(--brand);
-        }
+        .filter-select:focus { outline: none; border-color: var(--brand); }
 
         .filter-toggle {
             display: inline-flex;
@@ -251,7 +290,6 @@ if ($isLoggedIn) {
             font-weight: 600;
             color: var(--muted);
             cursor: pointer;
-            transition: all 0.2s ease;
             user-select: none;
         }
         .filter-toggle:hover { border-color: var(--brand); color: var(--brand); }
@@ -269,12 +307,10 @@ if ($isLoggedIn) {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            transition: all 0.2s ease;
             text-decoration: none;
         }
         .reset-btn:hover { background: #e5e7eb; color: var(--ink); }
 
-        /* ---------- Products Grid ---------- */
         .products-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -297,7 +333,6 @@ if ($isLoggedIn) {
             box-shadow: var(--shadow-md);
             border-color: #d1d5db;
         }
-        .product.hidden { display: none; }
 
         .product-image-container {
             position: relative;
@@ -441,7 +476,6 @@ if ($isLoggedIn) {
             border-radius: 8px;
             cursor: pointer;
             font-weight: 700;
-            transition: all 0.2s ease;
             flex: 1;
             min-width: 0;
             font-size: 13px;
@@ -499,7 +533,6 @@ if ($isLoggedIn) {
             display: flex;
             align-items: center;
             justify-content: center;
-            transition: all 0.2s ease;
             flex-shrink: 0;
         }
         .add-more-btn:hover:not(:disabled) { background: var(--brand-dark); transform: scale(1.05); }
@@ -511,8 +544,6 @@ if ($isLoggedIn) {
             border: 1.5px solid #fecdd3;
             border-radius: 8px;
             cursor: pointer;
-            font-weight: 600;
-            transition: all 0.2s ease;
             width: 40px;
             min-width: 40px;
             height: 40px;
@@ -534,15 +565,73 @@ if ($isLoggedIn) {
             color: #fff;
             border-color: var(--accent);
         }
-        .add-to-wishlist-inline.active i { animation: heartPop 0.4s ease; }
         .add-to-wishlist-inline:disabled { opacity: 0.7; cursor: not-allowed; }
-        @keyframes heartPop {
-            0% { transform: scale(1); }
-            50% { transform: scale(1.4); }
-            100% { transform: scale(1); }
+
+        .pagination {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 16px 20px;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow-sm);
+        }
+        .pagination-info {
+            font-size: 13px;
+            color: var(--muted);
+        }
+        .pagination-info strong { color: var(--brand); }
+        .pagination-links {
+            display: flex;
+            gap: 4px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        .page-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 36px;
+            height: 36px;
+            padding: 0 10px;
+            border-radius: 8px;
+            background: #fff;
+            border: 1px solid var(--line);
+            color: var(--muted);
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+            transition: all 0.2s ease;
+        }
+        .page-link:hover:not(.active):not(.disabled) {
+            border-color: var(--brand);
+            color: var(--brand);
+            background: var(--brand-light);
+        }
+        .page-link.active {
+            background: var(--brand);
+            border-color: var(--brand);
+            color: #fff;
+            box-shadow: 0 2px 8px rgba(5, 87, 60, 0.25);
+        }
+        .page-link.disabled {
+            opacity: 0.4;
+            pointer-events: none;
+            cursor: not-allowed;
+        }
+        .page-ellipsis {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 36px;
+            height: 36px;
+            color: #9ca3af;
+            font-weight: 700;
         }
 
-        /* ---------- Empty State ---------- */
         .no-products {
             text-align: center;
             padding: 80px 20px;
@@ -555,7 +644,6 @@ if ($isLoggedIn) {
         .no-products h3 { font-size: 20px; margin: 0 0 8px; color: var(--ink); font-weight: 700; }
         .no-products p { margin: 0; font-size: 14px; }
 
-        /* ---------- Toast ---------- */
         .toast {
             position: fixed;
             bottom: 24px;
@@ -580,7 +668,6 @@ if ($isLoggedIn) {
         .toast.error   { background: #dc2626; }
         .toast.info    { background: #2563eb; }
 
-        /* ---------- Responsive ---------- */
         @media (max-width: 768px) {
             main { padding: 16px 14px 40px; }
             .shop-header h2 { font-size: 22px; }
@@ -594,6 +681,8 @@ if ($isLoggedIn) {
             .add-to-wishlist-inline, .add-more-btn { width: 36px; min-width: 36px; height: 36px; font-size: 13px; }
             .filter-select, .search-box input, .filter-toggle { font-size: 13px; padding: 9px 12px; }
             .filter-select { padding-right: 30px; min-width: 120px; }
+            .pagination { padding: 12px 14px; }
+            .page-link { min-width: 32px; height: 32px; padding: 0 8px; font-size: 12px; }
         }
     </style>
 </head>
@@ -611,48 +700,47 @@ if ($isLoggedIn) {
                     <p>Curated products across electronics, fashion, home &amp; more.</p>
                 </div>
                 <div class="shop-count-pill">
-                    <i class="fas fa-box"></i> <strong id="visibleCount"><?php echo count($products); ?></strong> products available
+                    <i class="fas fa-box"></i> <strong><?php echo $total_products; ?></strong> products available
                 </div>
             </div>
 
-            <!-- Toolbar -->
-            <div class="shop-toolbar">
-                <div class="search-box" id="searchBox">
+            <form method="GET" action="" class="shop-toolbar" id="shopFilterForm">
+                <div class="search-box">
                     <i class="fas fa-search"></i>
-                    <input type="text" id="productSearch" placeholder="Search products by name, category..." autocomplete="off">
-                    <button type="button" class="clear-btn" id="clearSearchBtn" title="Clear"><i class="fas fa-times"></i></button>
+                    <input type="text" name="q" value="<?php echo htmlspecialchars($search); ?>" placeholder="Search products by name, description, SKU..." autocomplete="off">
                 </div>
 
-                <select id="categoryFilter" class="filter-select" aria-label="Filter by category">
+                <select name="category" class="filter-select" aria-label="Filter by category">
                     <option value="">All Categories</option>
-                    <?php
-                    $uniqueCats = [];
-                    foreach ($products as $p) {
-                        $cn = $p['category_name'] ?? 'Uncategorized';
-                        if ($cn !== '' && !in_array($cn, $uniqueCats)) $uniqueCats[] = $cn;
-                    }
-                    sort($uniqueCats);
-                    foreach ($uniqueCats as $cn): ?>
-                        <option value="<?php echo htmlspecialchars($cn); ?>"><?php echo htmlspecialchars($cn); ?></option>
+                    <?php foreach ($allCategories as $cat): ?>
+                        <option value="<?php echo htmlspecialchars($cat['id']); ?>" <?php echo $filter_cat === $cat['id'] ? 'selected' : ''; ?>>
+                            <?php echo htmlspecialchars($cat['name']); ?>
+                        </option>
                     <?php endforeach; ?>
                 </select>
 
-                <select id="sortFilter" class="filter-select" aria-label="Sort products">
-                    <option value="default">Sort: Featured</option>
-                    <option value="price_low">Price: Low → High</option>
-                    <option value="price_high">Price: High → Low</option>
-                    <option value="name_asc">Name: A → Z</option>
+                <select name="sort" class="filter-select" aria-label="Sort products">
+                    <option value="default"    <?php echo $sort === 'default'    ? 'selected' : ''; ?>>Sort: Featured</option>
+                    <option value="price_low"  <?php echo $sort === 'price_low'  ? 'selected' : ''; ?>>Price: Low → High</option>
+                    <option value="price_high" <?php echo $sort === 'price_high' ? 'selected' : ''; ?>>Price: High → Low</option>
+                    <option value="name_asc"   <?php echo $sort === 'name_asc'   ? 'selected' : ''; ?>>Name: A → Z</option>
                 </select>
 
                 <label class="filter-toggle" title="Show only in-stock items">
-                    <input type="checkbox" id="inStockOnly">
+                    <input type="checkbox" name="in_stock" value="1" <?php echo $stock_only ? 'checked' : ''; ?> onchange="this.form.submit()">
                     In Stock Only
                 </label>
 
-                <button type="button" class="reset-btn" id="resetFiltersBtn" style="display:none;">
-                    <i class="fas fa-times"></i> Reset
+                <button type="submit" class="reset-btn" style="background:var(--brand); color:#fff;">
+                    <i class="fas fa-search"></i> Apply
                 </button>
-            </div>
+
+                <?php if ($search || $filter_cat || $stock_only || $sort !== 'default'): ?>
+                    <a href="shop.php" class="reset-btn">
+                        <i class="fas fa-times"></i> Reset
+                    </a>
+                <?php endif; ?>
+            </form>
 
             <?php if (!empty($products)): ?>
                 <div class="products-grid" id="productsGrid">
@@ -665,7 +753,6 @@ if ($isLoggedIn) {
                         $stock_val = intval($product['stock'] ?? 0);
                         $is_cloudinary = !empty($product['image_url']) && strpos($product['image_url'], 'cloudinary.com') !== false;
 
-                        // Decode HTML entities in product name for clean display
                         $clean_name = html_entity_decode($product['name'] ?? '', ENT_QUOTES, 'UTF-8');
                         $clean_desc = html_entity_decode($product['description'] ?? '', ENT_QUOTES, 'UTF-8');
                         $clean_cat  = $product['category_name'] ?? 'Uncategorized';
@@ -681,13 +768,7 @@ if ($isLoggedIn) {
                             $stock_text  = 'In Stock';
                         }
                         ?>
-                        <div class="product"
-                             data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                             data-name="<?php echo htmlspecialchars(strtolower($clean_name)); ?>"
-                             data-category="<?php echo htmlspecialchars(strtolower($clean_cat)); ?>"
-                             data-price="<?php echo htmlspecialchars($product['price']); ?>"
-                             data-stock="<?php echo $stock_val; ?>">
-
+                        <div class="product" data-product-id="<?php echo htmlspecialchars($pid); ?>">
                             <div class="product-image-container">
                                 <button class="wishlist-btn <?php echo $in_wishlist ? 'active' : ''; ?>"
                                         data-product-id="<?php echo htmlspecialchars($pid); ?>"
@@ -721,11 +802,7 @@ if ($isLoggedIn) {
                                 <div class="price-row">
                                     <span class="price">Ksh <?php echo number_format($product['price'], 0); ?></span>
                                     <span class="stock-badge <?php echo $stock_class; ?>">
-                                        <?php if ($stock_val > 0): ?>
-                                            <i class="fas fa-check-circle"></i>
-                                        <?php else: ?>
-                                            <i class="fas fa-times-circle"></i>
-                                        <?php endif; ?>
+                                        <i class="fas fa-<?php echo $stock_val > 0 ? 'check-circle' : 'times-circle'; ?>"></i>
                                         <?php echo $stock_text; ?>
                                     </span>
                                 </div>
@@ -770,17 +847,54 @@ if ($isLoggedIn) {
                     <?php endforeach; ?>
                 </div>
 
-                <!-- Empty filter state (shown via JS when filters hide everything) -->
-                <div class="no-products" id="filterEmptyState" style="display:none;">
-                    <i class="fas fa-filter-circle-xmark"></i>
-                    <h3>No matching products</h3>
-                    <p>Try adjusting your search or filters.</p>
+                <?php if ($total_pages > 1): ?>
+                <div class="pagination">
+                    <div class="pagination-info">
+                        Showing <strong><?php echo $offset + 1; ?></strong>–<strong><?php echo min($offset + $per_page, $total_products); ?></strong> of <strong><?php echo $total_products; ?></strong> products
+                    </div>
+                    <div class="pagination-links">
+                        <a href="?<?php echo buildShopQuery(['page' => max(1, $page - 1)]); ?>"
+                           class="page-link <?php echo $page <= 1 ? 'disabled' : ''; ?>"
+                           aria-label="Previous page">
+                            <i class="fas fa-chevron-left"></i>
+                        </a>
+
+                        <?php
+                        $startP = max(1, $page - 2);
+                        $endP   = min($total_pages, $page + 2);
+
+                        if ($startP > 1) {
+                            echo '<a href="?' . buildShopQuery(['page' => 1]) . '" class="page-link">1</a>';
+                            if ($startP > 2) echo '<span class="page-ellipsis">…</span>';
+                        }
+
+                        for ($i = $startP; $i <= $endP; $i++):
+                        ?>
+                            <a href="?<?php echo buildShopQuery(['page' => $i]); ?>"
+                               class="page-link <?php echo $i === $page ? 'active' : ''; ?>">
+                                <?php echo $i; ?>
+                            </a>
+                        <?php endfor; ?>
+
+                        <?php if ($endP < $total_pages): ?>
+                            <?php if ($endP < $total_pages - 1) echo '<span class="page-ellipsis">…</span>'; ?>
+                            <a href="?<?php echo buildShopQuery(['page' => $total_pages]); ?>" class="page-link"><?php echo $total_pages; ?></a>
+                        <?php endif; ?>
+
+                        <a href="?<?php echo buildShopQuery(['page' => min($total_pages, $page + 1)]); ?>"
+                           class="page-link <?php echo $page >= $total_pages ? 'disabled' : ''; ?>"
+                           aria-label="Next page">
+                            <i class="fas fa-chevron-right"></i>
+                        </a>
+                    </div>
                 </div>
+                <?php endif; ?>
+
             <?php else: ?>
                 <div class="no-products">
                     <i class="fas fa-box-open"></i>
-                    <h3>No Products Available</h3>
-                    <p>Products will appear here soon. Please check back later.</p>
+                    <h3>No Products Found</h3>
+                    <p>Try adjusting your search or filters<?php echo ($search || $filter_cat || $stock_only) ? ', or <a href="shop.php" style="color:var(--brand);font-weight:600;">reset all filters</a>' : ''; ?>.</p>
                 </div>
             <?php endif; ?>
         </section>
@@ -1004,97 +1118,6 @@ if ($isLoggedIn) {
                 toggleWishlist(this);
             });
         });
-
-        // ---------- Client-side Search / Filter / Sort ----------
-        (function() {
-            const grid = document.getElementById('productsGrid');
-            if (!grid) return;
-
-            const searchInput   = document.getElementById('productSearch');
-            const clearBtn      = document.getElementById('clearSearchBtn');
-            const catFilter     = document.getElementById('categoryFilter');
-            const sortFilter    = document.getElementById('sortFilter');
-            const inStockOnly   = document.getElementById('inStockOnly');
-            const resetBtn      = document.getElementById('resetFiltersBtn');
-            const emptyState    = document.getElementById('filterEmptyState');
-            const visibleCount  = document.getElementById('visibleCount');
-
-            const cards = Array.from(grid.querySelectorAll('.product'));
-            let debounceTimer;
-
-            function applyFilters() {
-                const q         = (searchInput.value || '').trim().toLowerCase();
-                const category  = (catFilter.value || '').trim().toLowerCase();
-                const stockOnly = inStockOnly.checked;
-
-                let visible = 0;
-
-                cards.forEach(card => {
-                    const name = card.dataset.name || '';
-                    const cat  = card.dataset.category || '';
-                    const stock = parseInt(card.dataset.stock || '0', 10);
-
-                    let match = true;
-                    if (q && !name.includes(q) && !cat.includes(q)) match = false;
-                    if (category && cat !== category) match = false;
-                    if (stockOnly && stock <= 0) match = false;
-
-                    card.classList.toggle('hidden', !match);
-                    if (match) visible++;
-                });
-
-                // Sort
-                const sortBy = sortFilter.value;
-                if (sortBy !== 'default') {
-                    const sorted = [...cards].sort((a, b) => {
-                        const pa = parseFloat(a.dataset.price || '0');
-                        const pb = parseFloat(b.dataset.price || '0');
-                        const na = a.dataset.name || '';
-                        const nb = b.dataset.name || '';
-                        if (sortBy === 'price_low')  return pa - pb;
-                        if (sortBy === 'price_high') return pb - pa;
-                        if (sortBy === 'name_asc')   return na.localeCompare(nb);
-                        return 0;
-                    });
-                    sorted.forEach(c => grid.appendChild(c));
-                }
-
-                if (visibleCount) visibleCount.textContent = visible;
-                if (emptyState) emptyState.style.display = visible === 0 ? 'block' : 'none';
-
-                const hasFilters = q || category || stockOnly || sortBy !== 'default';
-                if (resetBtn) resetBtn.style.display = hasFilters ? 'inline-flex' : 'none';
-                if (clearBtn) clearBtn.classList.toggle('visible', q.length > 0);
-            }
-
-            function debouncedFilter() {
-                clearTimeout(debounceTimer);
-                debounceTimer = setTimeout(applyFilters, 220);
-            }
-
-            if (searchInput) searchInput.addEventListener('input', debouncedFilter);
-            if (catFilter)   catFilter.addEventListener('change', applyFilters);
-            if (sortFilter)  sortFilter.addEventListener('change', applyFilters);
-            if (inStockOnly) inStockOnly.addEventListener('change', applyFilters);
-
-            if (clearBtn) {
-                clearBtn.addEventListener('click', () => {
-                    searchInput.value = '';
-                    applyFilters();
-                    searchInput.focus();
-                });
-            }
-
-            if (resetBtn) {
-                resetBtn.addEventListener('click', () => {
-                    searchInput.value = '';
-                    catFilter.value = '';
-                    sortFilter.value = 'default';
-                    inStockOnly.checked = false;
-                    applyFilters();
-                });
-            }
-        })();
     </script>
 </body>
 </html>
