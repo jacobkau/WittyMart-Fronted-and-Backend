@@ -34,7 +34,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $suppliersColl = $db->selectCollection('suppliers');
 
         switch ($action) {
-
             case 'add':
                 $name        = sanitize($_POST['name'] ?? '');
                 $description = sanitize($_POST['description'] ?? '');
