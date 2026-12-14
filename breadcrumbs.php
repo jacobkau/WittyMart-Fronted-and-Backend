@@ -1,20 +1,24 @@
 <?php
 require_once 'includes/config.php';
 
-function categoryToSlug($name) {
-    $slug = strtolower($name);
-    $slug = preg_replace('/\s*&\s*/', '-', $slug);
-    $slug = preg_replace('/[^a-z0-9]+/', '-', $slug);
-    return trim($slug, '-');
+if (!function_exists('categoryToSlug')) {
+    function categoryToSlug($name) {
+        $slug = strtolower($name);
+        $slug = preg_replace('/\s*&\s*/', '-', $slug);
+        $slug = preg_replace('/[^a-z0-9]+/', '-', $slug);
+        return trim($slug, '-');
+    }
 }
 
-function getProductImage($image = null, $image_url = null) {
-    if (!empty($image_url)) return $image_url;
-    if (!empty($image)) {
-        if (filter_var($image, FILTER_VALIDATE_URL)) return $image;
-        return UPLOAD_URL . $image;
+if (!function_exists('getProductImage')) {
+    function getProductImage($image = null, $image_url = null) {
+        if (!empty($image_url)) return $image_url;
+        if (!empty($image)) {
+            if (filter_var($image, FILTER_VALIDATE_URL)) return $image;
+            return UPLOAD_URL . $image;
+        }
+        return UPLOAD_URL . 'no-image.png';
     }
-    return UPLOAD_URL . 'no-image.png';
 }
 
 $featured_products = [];
@@ -114,14 +118,8 @@ function getProductsByCategory($category_id, $limit = 6) {
 }
 
 $categoryProducts = [];
-$categoriesWithProducts = [];
-
 foreach ($categories as $category) {
-    $products = getProductsByCategory($category['id'], 6);
-    if (!empty($products)) {
-        $categoryProducts[$category['id']] = $products;
-        $categoriesWithProducts[] = $category;
-    }
+    $categoryProducts[$category['id']] = getProductsByCategory($category['id'], 6);
 }
 
 $wishlistIds = [];
@@ -296,6 +294,9 @@ function renderProductCard($product, $wishlistIds, $cartQuantities) {
         .no-categories-message { text-align: center; padding: 60px 20px; color: #888; }
         .no-categories-message i { font-size: 60px; display: block; margin-bottom: 20px; opacity: 0.3; }
         .no-categories-message h3 { font-size: 24px; color: #555; margin-bottom: 10px; }
+        .category-empty-state { text-align: center; padding: 36px 20px; background: #f9fafb; border: 1px dashed #d1d5db; border-radius: 10px; color: #6b7280; margin-bottom: 10px; }
+        .category-empty-state i { font-size: 36px; color: #9ca3af; margin-bottom: 10px; display: block; opacity: 0.7; }
+        .category-empty-state p { margin: 0; font-size: 14px; color: #6b7280; }
         @media (max-width: 768px) {
             .products-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 15px; }
             .product-image-container { height: 150px; }
@@ -326,34 +327,43 @@ function renderProductCard($product, $wishlistIds, $cartQuantities) {
                 </section>
             <?php endif; ?>
             
-            <?php if (!empty($categoriesWithProducts)): ?>
-                <?php foreach ($categoriesWithProducts as $category): ?>
+            <?php if (!empty($categories)): ?>
+                <?php foreach ($categories as $category): ?>
                     <?php 
                     $products = $categoryProducts[$category['id']] ?? [];
                     $category_slug = categoryToSlug($category['name']);
                     ?>
                     <section id="<?php echo htmlspecialchars($category_slug); ?>">
                         <h2><i class="fas fa-tag" style="color:var(--primary-color, #05573c);"></i> <?php echo htmlspecialchars($category['name']); ?></h2>
-                        <div class="products-grid">
-                            <?php foreach ($products as $product): ?>
-                                <?php renderProductCard($product, $wishlistIds, $cartQuantities); ?>
-                            <?php endforeach; ?>
-                        </div>
-                        <?php if (count($products) >= 6): ?>
-                            <div class="linker">
-                                <a href="category.php?slug=<?php echo $category_slug; ?>&id=<?php echo $category['id']; ?>" class="linkerbtn">
-                                    See More <i class="fas fa-arrow-right"></i>
-                                </a>
+                        
+                        <?php if (!empty($products)): ?>
+                            <div class="products-grid">
+                                <?php foreach ($products as $product): ?>
+                                    <?php renderProductCard($product, $wishlistIds, $cartQuantities); ?>
+                                <?php endforeach; ?>
+                            </div>
+                            <?php if (count($products) >= 6): ?>
+                                <div class="linker">
+                                    <a href="category.php?slug=<?php echo $category_slug; ?>&id=<?php echo $category['id']; ?>" class="linkerbtn">
+                                        See More <i class="fas fa-arrow-right"></i>
+                                    </a>
+                                </div>
+                            <?php endif; ?>
+                        <?php else: ?>
+                            <div class="category-empty-state">
+                                <i class="fas fa-box-open"></i>
+                                <p>No products available in <strong><?php echo htmlspecialchars($category['name']); ?></strong> yet. Check back soon!</p>
                             </div>
                         <?php endif; ?>
+                        
                         <hr class="divider">
                     </section>
                 <?php endforeach; ?>
-            <?php elseif (empty($featured_products)): ?>
+            <?php else: ?>
                 <div class="no-categories-message">
                     <i class="fas fa-folder-open"></i>
-                    <h3>No Products Available</h3>
-                    <p>Products will appear here soon. Please check back later.</p>
+                    <h3>No Categories Available</h3>
+                    <p>Categories will appear here soon. Please check back later.</p>
                 </div>
             <?php endif; ?>
         </div>
