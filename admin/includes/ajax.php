@@ -112,8 +112,13 @@ try {
 
         case 'get_product_images':
             $id = trim($_GET['id'] ?? '');
-            $objectId = ajaxSafeObjectId($id);
             
+            if (strlen($id) !== 24) { 
+                $response = ['success' => true, 'images' => []]; 
+                break; 
+            }
+
+            $objectId = ajaxSafeObjectId($id);
             if (!$objectId) { 
                 $response = ['success' => true, 'images' => []]; 
                 break; 
@@ -124,7 +129,6 @@ try {
                 $imagesColl = $db->selectCollection('product_images');
                 $productsColl = $db->selectCollection('products');
 
-                // Query using string ID to match your insert logic
                 $cursor = $imagesColl->find(
                     ['product_id' => (string)$id],
                     ['sort' => ['is_primary' => -1, 'display_order' => 1, '_id' => 1]]
@@ -136,7 +140,6 @@ try {
                     $images[] = $imgArr;
                 }
 
-                // Fallback to main product image if gallery is empty
                 if (empty($images)) {
                     $p = $productsColl->findOne(['_id' => $objectId]);
                     if ($p) {
