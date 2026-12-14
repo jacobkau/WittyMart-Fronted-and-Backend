@@ -52,6 +52,7 @@ if (in_array($action, $admin_actions, true) && !isAdmin()) {
 
 function ajaxSafeObjectId($id) {
     try {
+        if (empty($id)) return null;
         return new MongoDB\BSON\ObjectId($id);
     } catch (Exception $e) {
         return null;
@@ -84,8 +85,7 @@ function ajaxProductToArray($product) {
             if ($cat && !empty($cat['name'])) {
                 $arr['category_name'] = $cat['name'];
             }
-        } catch (Exception $e) {
-        }
+        } catch (Exception $e) {}
     }
 
     return $arr;
@@ -93,10 +93,6 @@ function ajaxProductToArray($product) {
 
 try {
     switch ($action) {
-
-        // ============================================================
-        // PRODUCTS
-        // ============================================================
 
         case 'get_product':
             $id = trim($_GET['id'] ?? '');
@@ -117,22 +113,32 @@ try {
         case 'get_product_images':
             $id = trim($_GET['id'] ?? '');
             $objectId = ajaxSafeObjectId($id);
-            if (!$objectId) { $response = ['success' => false, 'message' => 'Invalid product ID']; break; }
+            
+            if (!$objectId) { 
+                $response = ['success' => true, 'images' => []]; 
+                break; 
+            }
 
             try {
                 $images = [];
-                $cursor = $db->selectCollection('product_images')->find(
+                $imagesColl = $db->selectCollection('product_images');
+                $productsColl = $db->selectCollection('products');
+
+                // Query using string ID to match your insert logic
+                $cursor = $imagesColl->find(
                     ['product_id' => (string)$id],
                     ['sort' => ['is_primary' => -1, 'display_order' => 1, '_id' => 1]]
                 );
+                
                 foreach ($cursor as $img) {
                     $imgArr = (array)$img;
                     $imgArr['id'] = (string)$img['_id'];
                     $images[] = $imgArr;
                 }
 
+                // Fallback to main product image if gallery is empty
                 if (empty($images)) {
-                    $p = $db->selectCollection('products')->findOne(['_id' => $objectId]);
+                    $p = $productsColl->findOne(['_id' => $objectId]);
                     if ($p) {
                         $url = null;
                         if (!empty($p['image_url'])) {
@@ -140,6 +146,7 @@ try {
                         } elseif (!empty($p['image'])) {
                             $url = (defined('UPLOAD_URL') ? UPLOAD_URL : '../uploads/products/') . $p['image'];
                         }
+                        
                         if ($url) {
                             $images[] = [
                                 'id'              => '0',
@@ -155,7 +162,7 @@ try {
                 $response = ['success' => true, 'images' => $images];
             } catch (Exception $e) {
                 error_log('Get product images error: ' . $e->getMessage());
-                $response = ['success' => false, 'message' => 'Database error'];
+                $response = ['success' => true, 'images' => []]; 
             }
             break;
 
@@ -226,19 +233,11 @@ try {
                     ['supplier'    => $regex],
                 ]];
             }
-            if ($filter_cat !== '') {
-                $and[] = ['category_id' => (string)$filter_cat];
-            }
-            if ($filter_status !== '') {
-                $and[] = ['status' => $filter_status];
-            }
-            if ($filter_stock === 'in') {
-                $and[] = ['stock' => ['$gt' => 5]];
-            } elseif ($filter_stock === 'low') {
-                $and[] = ['stock' => ['$gt' => 0, '$lte' => 5]];
-            } elseif ($filter_stock === 'out') {
-                $and[] = ['$or' => [['stock' => null], ['stock' => ['$lte' => 0]]]];
-            }
+            if ($filter_cat !== '') $and[] = ['category_id' => (string)$filter_cat];
+            if ($filter_status !== '') $and[] = ['status' => $filter_status];
+            if ($filter_stock === 'in') $and[] = ['stock' => ['$gt' => 5]];
+            elseif ($filter_stock === 'low') $and[] = ['stock' => ['$gt' => 0, '$lte' => 5]];
+            elseif ($filter_stock === 'out') $and[] = ['$or' => [['stock' => null], ['stock' => ['$lte' => 0]]]];
 
             $filter = empty($and) ? [] : ['$and' => $and];
 
@@ -271,9 +270,7 @@ try {
                             $catNames[$cid] = 'Uncategorized';
                         }
                     }
-                    if ($cid !== '') {
-                        $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
-                    }
+                    if ($cid !== '') $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
 
                     $img_src    = getProductImage($pArr['image'] ?? null, $pArr['image_url'] ?? null);
                     $is_cloud   = !empty($pArr['image_url']) && strpos($pArr['image_url'], 'cloudinary.com') !== false;
@@ -433,10 +430,6 @@ try {
             }
             break;
 
-        // ============================================================
-        // ORDERS
-        // ============================================================
-
         case 'get_order':
             $id = trim($_GET['id'] ?? '');
             $objectId = ajaxSafeObjectId($id);
@@ -523,10 +516,6 @@ try {
             }
             break;
 
-        // ============================================================
-        // CUSTOMERS
-        // ============================================================
-
         case 'get_customer':
             $id = trim($_GET['id'] ?? '');
             $objectId = ajaxSafeObjectId($id);
@@ -574,10 +563,6 @@ try {
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-
-        // ============================================================
-        // CATEGORIES
-        // ============================================================
 
         case 'get_category':
             $id = trim($_GET['id'] ?? '');
@@ -673,10 +658,6 @@ try {
             }
             break;
 
-        // ============================================================
-        // STATS
-        // ============================================================
-
         case 'get_stats':
             try {
                 $stats = [
@@ -704,10 +685,6 @@ try {
                 $response = ['success' => false, 'message' => 'Database error'];
             }
             break;
-
-        // ============================================================
-        // LIVE SEARCH
-        // ============================================================
 
         case 'search_products':
             $query = sanitize($_GET['q'] ?? '');
