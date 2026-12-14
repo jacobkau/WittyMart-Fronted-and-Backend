@@ -1,6 +1,22 @@
 <?php
 require_once 'includes/config.php';
 
+function categoryToSlug($name) {
+    $slug = strtolower($name);
+    $slug = preg_replace('/\s*&\s*/', '-', $slug);
+    $slug = preg_replace('/[^a-z0-9]+/', '-', $slug);
+    return trim($slug, '-');
+}
+
+function getProductImage($image = null, $image_url = null) {
+    if (!empty($image_url)) return $image_url;
+    if (!empty($image)) {
+        if (filter_var($image, FILTER_VALIDATE_URL)) return $image;
+        return UPLOAD_URL . $image;
+    }
+    return UPLOAD_URL . 'no-image.png';
+}
+
 $featured_products = [];
 try {
     $featuredCollection = $db->selectCollection('featured_products');
@@ -19,7 +35,7 @@ try {
             if ($product) {
                 if (isset($product['category_id'])) {
                     try {
-                        $category = $categoriesCollection->findOne(['id' => (int)$product['category_id']]); // Look up by integer ID
+                        $category = $categoriesCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($product['category_id'])]);
                         $product['category_name'] = $category ? $category['name'] : 'Uncategorized';
                     } catch (Exception $e) {
                         $product['category_name'] = 'Uncategorized';
@@ -58,18 +74,10 @@ try {
     $cursor = $categoriesCollection->find([], ['sort' => ['name' => 1]]);
     $categories = $cursor->toArray();
     foreach ($categories as &$cat) {
-        $cat['id'] = (int)$cat['id']; // Ensure it's an integer
+        $cat['id'] = (string)$cat['_id'];
     }
 } catch (Exception $e) {
     error_log('Get categories error: ' . $e->getMessage());
-}
-
-function categoryToSlug($name) {
-    $slug = strtolower($name);
-    $slug = preg_replace('/\s*&\s*/', '-', $slug);
-    $slug = preg_replace('/[^a-z0-9]+/', '-', $slug);
-    $slug = trim($slug, '-');
-    return $slug;
 }
 
 function getProductsByCategory($category_id, $limit = 6) {
@@ -80,7 +88,7 @@ function getProductsByCategory($category_id, $limit = 6) {
         
         $cursor = $productsCollection->find(
             [
-                'category_id' => (int)$category_id, // CAST TO INT
+                'category_id' => (string)$category_id,
                 '$or' => [['status' => 'active'], ['status' => null]]
             ],
             ['sort' => ['created_at' => -1], 'limit' => $limit]
@@ -93,7 +101,7 @@ function getProductsByCategory($category_id, $limit = 6) {
             
             if (isset($p['category_id'])) {
                 try {
-                    $cat = $categoriesCollection->findOne(['id' => (int)$p['category_id']]); // Look up by integer ID
+                    $cat = $categoriesCollection->findOne(['_id' => new MongoDB\BSON\ObjectId($p['category_id'])]);
                     $p['category_name'] = $cat ? $cat['name'] : 'Uncategorized';
                 } catch (Exception $e) {}
             }
@@ -122,7 +130,7 @@ if (isset($_SESSION['user_id'])) {
         $wishlistCollection = $db->selectCollection('wishlist');
         $cursor = $wishlistCollection->find(['user_id' => $_SESSION['user_id']]);
         foreach ($cursor as $w) {
-            $wishlistIds[] = $w['product_id'];
+            $wishlistIds[] = (string)$w['product_id'];
         }
     } catch (Exception $e) {
         error_log('Get wishlist error: ' . $e->getMessage());
@@ -233,7 +241,6 @@ function renderProductCard($product, $wishlistIds, $cartQuantities) {
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="style.css">
     <style>
-        /* Keep existing styles */
         html { scroll-behavior: smooth; }
         .product-image-container { position: relative; width: 100%; height: 200px; overflow: hidden; border-radius: 8px; background: #f5f5f5; }
         .product-image-container img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.3s ease; }
@@ -355,7 +362,6 @@ function renderProductCard($product, $wishlistIds, $cartQuantities) {
     <?php include "footer.php"; ?>
 
     <script>
-        /* Keep existing JavaScript */
         const isLoggedIn = <?php echo $isLoggedIn ? 'true' : 'false'; ?>;
         function showToast(message, type = 'success') {
             const toast = document.getElementById('toast');
