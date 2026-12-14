@@ -3,6 +3,15 @@ if (!isset($db)) {
     require_once __DIR__ . '/includes/config.php';
 }
 
+if (!function_exists('categoryToSlug')) {
+    function categoryToSlug($name) {
+        $slug = strtolower($name);
+        $slug = preg_replace('/\s*&\s*/', '-', $slug);
+        $slug = preg_replace('/[^a-z0-9]+/', '-', $slug);
+        return trim($slug, '-');
+    }
+}
+
 $sidebarCategories = [];
 try {
     $categoriesColl = $db->selectCollection('categories');
