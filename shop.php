@@ -157,7 +157,13 @@ function wmShopUrl($pageNum) {
     <link rel="icon" type="image/png" href="images/logo.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        html, body { margin: 0 !important; padding: 0 !important; }
+        html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            box-sizing: border-box;
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+
         body {
             background: #f7f8fa !important;
             color: #1a1a1a !important;
@@ -165,101 +171,437 @@ function wmShopUrl($pageNum) {
             min-height: 100vh !important;
             display: flex !important;
             flex-direction: column !important;
+            overflow-x: hidden !important;
         }
-        body > header { flex: 0 0 auto; }
+
+        body > header {
+            flex: 0 0 auto !important;
+            position: relative;
+            z-index: 1000;
+        }
+
         body > main, body > .wm-main {
             flex: 1 0 auto !important;
             width: 100% !important;
             max-width: 1280px !important;
             margin: 0 auto !important;
-            padding: 24px 20px 40px !important;
+            padding: 24px 20px 60px !important;
             box-sizing: border-box !important;
             display: block !important;
             height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
+            position: relative;
+            z-index: 1;
         }
+
         body > footer {
             flex: 0 0 auto !important;
             position: relative !important;
             z-index: 1 !important;
             margin-top: 0 !important;
             clear: both !important;
+            width: 100%;
         }
 
-        .wm-shop-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
-        .wm-shop-header h2 { font-size: 28px; font-weight: 800; margin: 0; color: #1a1a1a; }
+        .wm-shop-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            flex-wrap: wrap;
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .wm-shop-header h2 {
+            font-size: 28px;
+            font-weight: 800;
+            margin: 0;
+            letter-spacing: -0.02em;
+            color: #1a1a1a;
+        }
         .wm-shop-header h2 span { color: #05573c; }
-        .wm-shop-header p { margin: 4px 0 0; color: #6b7280; font-size: 14px; }
-        .wm-count-pill { background: #fff; border: 1px solid #e5e7eb; padding: 8px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; color: #6b7280; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+        .wm-shop-header p {
+            margin: 4px 0 0;
+            color: #6b7280;
+            font-size: 14px;
+        }
+
+        .wm-count-pill {
+            background: #fff;
+            border: 1px solid #e5e7eb;
+            padding: 8px 14px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #6b7280;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        }
         .wm-count-pill strong { color: #05573c; }
 
-        .wm-toolbar { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
-        .wm-search { flex: 1 1 280px; position: relative; min-width: 220px; }
-        .wm-search i { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #9ca3af; font-size: 14px; pointer-events: none; }
-        .wm-search input { width: 100%; padding: 10px 14px 10px 38px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fafafa; font-size: 14px; color: #1a1a1a; }
-        .wm-search input:focus { outline: none; border-color: #05573c; background: #fff; box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.12); }
+        .wm-toolbar {
+            background: #fff;
+            border: 1px solid #e5e7eb;
+            border-radius: 12px;
+            padding: 14px 16px;
+            margin-bottom: 24px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        }
 
-        .wm-select { padding: 10px 34px 10px 14px; border: 1px solid #e5e7eb; border-radius: 10px; background-color: #fff; background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20292.4%20292.4%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E"); background-repeat: no-repeat; background-position: right 12px center; background-size: 10px; font-size: 13px; font-weight: 500; color: #1a1a1a; cursor: pointer; appearance: none; -webkit-appearance: none; min-width: 140px; }
+        .wm-search {
+            flex: 1 1 280px;
+            position: relative;
+            min-width: 220px;
+        }
+        .wm-search i {
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #9ca3af;
+            font-size: 14px;
+            pointer-events: none;
+        }
+        .wm-search input {
+            width: 100%;
+            padding: 10px 14px 10px 38px;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            background: #fafafa;
+            font-size: 14px;
+            color: #1a1a1a;
+            transition: all 0.2s ease;
+        }
+        .wm-search input:focus {
+            outline: none;
+            border-color: #05573c;
+            background: #fff;
+            box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.12);
+        }
+
+        .wm-select {
+            padding: 10px 34px 10px 14px;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            background-color: #fff;
+            background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20292.4%20292.4%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E");
+            background-repeat: no-repeat;
+            background-position: right 12px center;
+            background-size: 10px;
+            font-size: 13px;
+            font-weight: 500;
+            color: #1a1a1a;
+            cursor: pointer;
+            appearance: none;
+            -webkit-appearance: none;
+            min-width: 140px;
+        }
         .wm-select:focus { outline: none; border-color: #05573c; }
 
-        .wm-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 10px 14px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; font-size: 13px; font-weight: 600; color: #6b7280; cursor: pointer; user-select: none; }
+        .wm-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 10px 14px;
+            border: 1px solid #e5e7eb;
+            border-radius: 10px;
+            background: #fff;
+            font-size: 13px;
+            font-weight: 600;
+            color: #6b7280;
+            cursor: pointer;
+            user-select: none;
+        }
+        .wm-toggle:hover { border-color: #05573c; color: #05573c; }
         .wm-toggle input { accent-color: #05573c; cursor: pointer; }
 
-        .wm-btn { padding: 10px 14px; border: none; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+        .wm-btn {
+            padding: 10px 14px;
+            border: none;
+            border-radius: 10px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            text-decoration: none;
+            transition: all 0.2s ease;
+        }
         .wm-btn-primary { background: #05573c; color: #fff; }
         .wm-btn-primary:hover { background: #03402c; }
         .wm-btn-ghost { background: #f3f4f6; color: #6b7280; }
         .wm-btn-ghost:hover { background: #e5e7eb; color: #1a1a1a; }
 
-        .wm-grid { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)) !important; gap: 20px !important; margin-bottom: 28px !important; }
+        .wm-grid {
+            display: grid !important;
+            grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)) !important;
+            gap: 20px !important;
+            margin-bottom: 28px !important;
+        }
 
-        .wm-card { background: #fff; border-radius: 12px; border: 1px solid #e5e7eb; overflow: hidden; transition: transform 0.25s ease, box-shadow 0.25s ease; display: flex; flex-direction: column; position: relative; }
-        .wm-card:hover { transform: translateY(-4px); box-shadow: 0 6px 20px rgba(0,0,0,0.08); border-color: #d1d5db; }
+        .wm-card {
+            background: #fff;
+            border-radius: 12px;
+            border: 1px solid #e5e7eb;
+            overflow: hidden;
+            transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+        .wm-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 6px 20px rgba(0,0,0,0.08);
+            border-color: #d1d5db;
+        }
 
-        .wm-img-wrap { position: relative; width: 100%; height: 210px; overflow: hidden; background: #f3f4f6; }
-        .wm-img-wrap img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.4s ease; }
+        .wm-img-wrap {
+            position: relative;
+            width: 100%;
+            height: 210px;
+            overflow: hidden;
+            background: #f3f4f6;
+        }
+        .wm-img-wrap img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.4s ease;
+        }
         .wm-card:hover .wm-img-wrap img { transform: scale(1.06); }
 
-        .wm-cloud { position: absolute; top: 10px; right: 10px; background: rgba(52, 72, 197, 0.92); color: #fff; font-size: 9px; padding: 3px 8px; border-radius: 999px; font-weight: 700; z-index: 2; display: inline-flex; align-items: center; gap: 4px; }
+        .wm-cloud {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(52, 72, 197, 0.92);
+            color: #fff;
+            font-size: 9px;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            z-index: 2;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
 
-        .wm-heart-top { position: absolute; top: 10px; left: 10px; width: 36px; height: 36px; border-radius: 50%; background: rgba(255,255,255,0.95); border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #9ca3af; font-size: 15px; z-index: 3; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+        .wm-heart-top {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            background: rgba(255,255,255,0.95);
+            border: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #9ca3af;
+            font-size: 15px;
+            transition: all 0.25s ease;
+            z-index: 3;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+        }
         .wm-heart-top:hover { transform: scale(1.1); color: #e91e63; }
         .wm-heart-top.active { color: #e91e63; }
         .wm-heart-top.loading { pointer-events: none; opacity: 0.7; }
 
-        .wm-body { padding: 14px 16px 16px; display: flex; flex-direction: column; flex: 1; }
-        .wm-cat { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #6b7280; font-weight: 700; margin-bottom: 4px; }
+        .wm-body {
+            padding: 14px 16px 16px;
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+        }
+
+        .wm-cat {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #6b7280;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
         .wm-card a.wm-link { text-decoration: none; color: inherit; display: block; }
-        .wm-card h3 { font-size: 15px; font-weight: 700; margin: 0 0 4px; color: #1a1a1a; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 39px; }
+        .wm-card h3 {
+            font-size: 15px;
+            font-weight: 700;
+            margin: 0 0 4px;
+            color: #1a1a1a;
+            line-height: 1.3;
+            transition: color 0.2s ease;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            min-height: 39px;
+        }
         .wm-card h3:hover { color: #05573c; }
-        .wm-card p.wm-desc { font-size: 12.5px; color: #6b7280; margin: 4px 0 10px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
-        .wm-price-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; }
-        .wm-price { font-size: 18px; font-weight: 800; color: #05573c; }
+        .wm-card p.wm-desc {
+            font-size: 12.5px;
+            color: #6b7280;
+            margin: 4px 0 10px;
+            line-height: 1.5;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
 
-        .wm-stock { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+        .wm-price-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            gap: 8px;
+        }
+        .wm-price {
+            font-size: 18px;
+            font-weight: 800;
+            color: #05573c;
+            letter-spacing: -0.01em;
+        }
+
+        .wm-stock {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
         .wm-stock.in { background: #dcfce7; color: #166534; }
         .wm-stock.low { background: #fef3c7; color: #92400e; }
         .wm-stock.out { background: #fee2e2; color: #991b1b; }
 
-        .wm-actions { display: flex; gap: 8px; margin-top: auto; align-items: stretch; width: 100%; }
+        .wm-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: auto;
+            align-items: stretch;
+            width: 100%;
+        }
 
-        .wm-cart-btn { background: #05573c; color: #fff; border: none; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-weight: 700; flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; justify-content: center; gap: 6px; }
+        .wm-cart-btn {
+            background: #05573c;
+            color: #fff;
+            border: none;
+            padding: 10px 12px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 700;
+            transition: all 0.2s ease;
+            flex: 1;
+            min-width: 0;
+            font-size: 13px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
         .wm-cart-btn:hover:not(:disabled) { background: #03402c; }
         .wm-cart-btn:disabled { opacity: 0.65; cursor: not-allowed; background: #9ca3af; }
         .wm-cart-btn.added { background: #16a34a; }
+        .wm-cart-btn.error { background: #dc2626; }
 
-        .wm-in-cart { background: #e8f5f0; color: #05573c; border: 1.5px solid #05573c; padding: 10px; border-radius: 8px; font-size: 12.5px; font-weight: 700; flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }
-        .wm-in-cart .wm-qty { background: #05573c; color: #fff; font-size: 10.5px; font-weight: 800; padding: 1px 6px; border-radius: 999px; min-width: 18px; text-align: center; }
+        .wm-in-cart {
+            background: #e8f5f0;
+            color: #05573c;
+            border: 1.5px solid #05573c;
+            padding: 10px 10px;
+            border-radius: 8px;
+            font-size: 12.5px;
+            font-weight: 700;
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            white-space: nowrap;
+        }
+        .wm-in-cart .wm-qty {
+            background: #05573c;
+            color: #fff;
+            font-size: 10.5px;
+            font-weight: 800;
+            padding: 1px 6px;
+            border-radius: 999px;
+            min-width: 18px;
+            text-align: center;
+        }
 
-        .wm-plus-btn { background: #05573c; color: #fff; border: none; width: 40px; min-width: 40px; height: 40px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .wm-plus-btn {
+            background: #05573c;
+            color: #fff;
+            border: none;
+            width: 40px;
+            min-width: 40px;
+            height: 40px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+            flex-shrink: 0;
+        }
         .wm-plus-btn:hover:not(:disabled) { background: #03402c; transform: scale(1.05); }
         .wm-plus-btn:disabled { opacity: 0.7; cursor: not-allowed; }
 
-        .wm-heart-inline { background: #fff; color: #e91e63; border: 1.5px solid #fecdd3; border-radius: 8px; cursor: pointer; width: 40px; min-width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; padding: 0; font-size: 15px; flex-shrink: 0; }
-        .wm-heart-inline:hover:not(:disabled) { background: #e91e63; color: #fff; border-color: #e91e63; transform: scale(1.05); }
-        .wm-heart-inline.active { background: #e91e63; color: #fff; border-color: #e91e63; }
+        .wm-heart-inline {
+            background: #fff;
+            color: #e91e63;
+            border: 1.5px solid #fecdd3;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.2s ease;
+            width: 40px;
+            min-width: 40px;
+            height: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            font-size: 15px;
+            flex-shrink: 0;
+        }
+        .wm-heart-inline:hover:not(:disabled) {
+            background: #e91e63;
+            color: #fff;
+            border-color: #e91e63;
+            transform: scale(1.05);
+        }
+        .wm-heart-inline.active {
+            background: #e91e63;
+            color: #fff;
+            border-color: #e91e63;
+        }
+        .wm-heart-inline.active i { animation: wmHeartPop 0.4s ease; }
         .wm-heart-inline:disabled { opacity: 0.7; cursor: not-allowed; }
+
+        @keyframes wmHeartPop {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.4); }
+            100% { transform: scale(1); }
+        }
 
         .wm-pagination {
             display: flex !important;
@@ -281,6 +623,7 @@ function wmShopUrl($pageNum) {
             position: relative !important;
             z-index: 2 !important;
         }
+
         .wm-page-info {
             font-size: 13px !important;
             color: #6b7280 !important;
@@ -320,6 +663,7 @@ function wmShopUrl($pageNum) {
             opacity: 1 !important;
             box-sizing: border-box !important;
             line-height: 1 !important;
+            transition: all 0.2s ease !important;
         }
         a.wm-page-link:hover {
             border-color: #05573c !important;
@@ -332,7 +676,14 @@ function wmShopUrl($pageNum) {
             color: #fff !important;
             box-shadow: 0 2px 8px rgba(5, 87, 60, 0.25) !important;
         }
-        a.wm-page-link.wm-disabled {
+        span.wm-page-link.wm-active {
+            background: #05573c !important;
+            border-color: #05573c !important;
+            color: #fff !important;
+            box-shadow: 0 2px 8px rgba(5, 87, 60, 0.25) !important;
+        }
+        a.wm-page-link.wm-disabled,
+        span.wm-page-link.wm-disabled {
             opacity: 0.4 !important;
             pointer-events: none !important;
             cursor: not-allowed !important;
@@ -347,7 +698,14 @@ function wmShopUrl($pageNum) {
             font-weight: 700 !important;
         }
 
-        .wm-empty { text-align: center; padding: 80px 20px; color: #6b7280; background: #fff; border: 1px dashed #e5e7eb; border-radius: 12px; }
+        .wm-empty {
+            text-align: center;
+            padding: 80px 20px;
+            color: #6b7280;
+            background: #fff;
+            border: 1px dashed #e5e7eb;
+            border-radius: 12px;
+        }
         .wm-empty i { font-size: 56px; display: block; margin-bottom: 16px; opacity: 0.3; }
         .wm-empty h3 { font-size: 20px; margin: 0 0 8px; color: #1a1a1a; font-weight: 700; }
         .wm-empty p { margin: 0; font-size: 14px; }
@@ -377,18 +735,28 @@ function wmShopUrl($pageNum) {
         .wm-toast.info    { background: #2563eb; }
 
         @media (max-width: 768px) {
-            body > main, body > .wm-main { padding: 16px 14px 30px !important; }
+            body > main, body > .wm-main { padding: 16px 14px 40px !important; }
             .wm-shop-header h2 { font-size: 22px; }
-            .wm-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)) !important; gap: 14px !important; }
+            .wm-grid {
+                grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)) !important;
+                gap: 14px !important;
+            }
             .wm-img-wrap { height: 150px; }
             .wm-body { padding: 12px; }
             .wm-card h3 { font-size: 13.5px; min-height: 36px; }
             .wm-card p.wm-desc { display: none; }
             .wm-price { font-size: 15px; }
-            .wm-cart-btn, .wm-in-cart { font-size: 12px; padding: 8px; }
+            .wm-cart-btn, .wm-in-cart { font-size: 12px; padding: 8px 8px; }
             .wm-heart-inline, .wm-plus-btn { width: 36px; min-width: 36px; height: 36px; font-size: 13px; }
+            .wm-select, .wm-search input, .wm-toggle { font-size: 13px; padding: 9px 12px; }
+            .wm-select { padding-right: 30px; min-width: 120px; }
             .wm-pagination { padding: 12px 14px !important; }
-            a.wm-page-link, span.wm-page-link { min-width: 32px !important; height: 32px !important; padding: 0 8px !important; font-size: 12px !important; }
+            a.wm-page-link, span.wm-page-link {
+                min-width: 32px !important;
+                height: 32px !important;
+                padding: 0 8px !important;
+                font-size: 12px !important;
+            }
         }
     </style>
 </head>
@@ -410,13 +778,13 @@ function wmShopUrl($pageNum) {
                 </div>
             </div>
 
-            <form method="GET" action="<?php echo htmlspecialchars($self); ?>" class="wm-toolbar">
+            <form method="GET" action="<?php echo htmlspecialchars($self); ?>" class="wm-toolbar" id="shopFilterForm">
                 <div class="wm-search">
                     <i class="fas fa-search"></i>
                     <input type="text" name="q" value="<?php echo htmlspecialchars($search); ?>" placeholder="Search products by name, description, SKU..." autocomplete="off">
                 </div>
 
-                <select name="category" class="wm-select">
+                <select name="category" class="wm-select" aria-label="Filter by category">
                     <option value="">All Categories</option>
                     <?php foreach ($allCategories as $cat): ?>
                         <option value="<?php echo htmlspecialchars($cat['id']); ?>" <?php echo $filter_cat === $cat['id'] ? 'selected' : ''; ?>>
@@ -425,14 +793,14 @@ function wmShopUrl($pageNum) {
                     <?php endforeach; ?>
                 </select>
 
-                <select name="sort" class="wm-select">
+                <select name="sort" class="wm-select" aria-label="Sort products">
                     <option value="default"    <?php echo $sort === 'default'    ? 'selected' : ''; ?>>Sort: Featured</option>
                     <option value="price_low"  <?php echo $sort === 'price_low'  ? 'selected' : ''; ?>>Price: Low → High</option>
                     <option value="price_high" <?php echo $sort === 'price_high' ? 'selected' : ''; ?>>Price: High → Low</option>
                     <option value="name_asc"   <?php echo $sort === 'name_asc'   ? 'selected' : ''; ?>>Name: A → Z</option>
                 </select>
 
-                <label class="wm-toggle">
+                <label class="wm-toggle" title="Show only in-stock items">
                     <input type="checkbox" name="in_stock" value="1" <?php echo $stock_only ? 'checked' : ''; ?> onchange="this.form.submit()">
                     In Stock Only
                 </label>
@@ -479,6 +847,7 @@ function wmShopUrl($pageNum) {
                                 <button class="wm-heart-top <?php echo $in_wishlist ? 'active' : ''; ?>"
                                         data-product-id="<?php echo htmlspecialchars($pid); ?>"
                                         data-product-name="<?php echo htmlspecialchars($clean_name); ?>"
+                                        title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
                                         aria-label="Toggle wishlist">
                                     <i class="<?php echo $in_wishlist ? 'fas' : 'far'; ?> fa-heart"></i>
                                 </button>
@@ -518,14 +887,17 @@ function wmShopUrl($pageNum) {
                                             <i class="fas fa-ban"></i> Out of Stock
                                         </button>
                                     <?php elseif ($in_cart): ?>
-                                        <span class="wm-in-cart">
-                                            <i class="fas fa-check-circle"></i> In Cart
+                                        <span class="wm-in-cart" title="Item is in your cart">
+                                            <i class="fas fa-check-circle"></i>
+                                            In Cart
                                             <span class="wm-qty"><?php echo $cart_qty; ?></span>
                                         </span>
+
                                         <button type="button"
                                                 class="wm-plus-btn"
                                                 data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                                                data-product-name="<?php echo htmlspecialchars($clean_name); ?>">
+                                                data-product-name="<?php echo htmlspecialchars($clean_name); ?>"
+                                                title="Add one more to cart">
                                             <i class="fas fa-plus"></i>
                                         </button>
                                     <?php else: ?>
@@ -538,7 +910,9 @@ function wmShopUrl($pageNum) {
 
                                     <button class="wm-heart-inline <?php echo $in_wishlist ? 'active' : ''; ?>"
                                             data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                                            data-product-name="<?php echo htmlspecialchars($clean_name); ?>">
+                                            data-product-name="<?php echo htmlspecialchars($clean_name); ?>"
+                                            title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
+                                            aria-label="Toggle wishlist">
                                         <i class="<?php echo $in_wishlist ? 'fas' : 'far'; ?> fa-heart"></i>
                                     </button>
                                 </div>
@@ -559,9 +933,9 @@ function wmShopUrl($pageNum) {
                     </div>
                     <div class="wm-page-links">
                         <?php if ($page > 1): ?>
-                            <a href="<?php echo htmlspecialchars(wmShopUrl($page - 1)); ?>" class="wm-page-link"><i class="fas fa-chevron-left"></i></a>
+                            <a href="<?php echo htmlspecialchars(wmShopUrl($page - 1)); ?>" class="wm-page-link" aria-label="Previous page"><i class="fas fa-chevron-left"></i></a>
                         <?php else: ?>
-                            <span class="wm-page-link wm-disabled"><i class="fas fa-chevron-left"></i></span>
+                            <span class="wm-page-link wm-disabled" aria-label="Previous page"><i class="fas fa-chevron-left"></i></span>
                         <?php endif; ?>
 
                         <?php if ($startP > 1): ?>
@@ -583,9 +957,9 @@ function wmShopUrl($pageNum) {
                         <?php endif; ?>
 
                         <?php if ($page < $total_pages): ?>
-                            <a href="<?php echo htmlspecialchars(wmShopUrl($page + 1)); ?>" class="wm-page-link"><i class="fas fa-chevron-right"></i></a>
+                            <a href="<?php echo htmlspecialchars(wmShopUrl($page + 1)); ?>" class="wm-page-link" aria-label="Next page"><i class="fas fa-chevron-right"></i></a>
                         <?php else: ?>
-                            <span class="wm-page-link wm-disabled"><i class="fas fa-chevron-right"></i></span>
+                            <span class="wm-page-link wm-disabled" aria-label="Next page"><i class="fas fa-chevron-right"></i></span>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -593,7 +967,7 @@ function wmShopUrl($pageNum) {
                 <div class="wm-empty">
                     <i class="fas fa-box-open"></i>
                     <h3>No Products Found</h3>
-                    <p>Try adjusting your search or filters.</p>
+                    <p>Try adjusting your search or filters<?php echo ($search || $filter_cat || $stock_only) ? ', or <a href="' . htmlspecialchars($self) . '" style="color:#05573c;font-weight:600;">reset all filters</a>' : ''; ?>.</p>
                 </div>
             <?php endif; ?>
         </section>
@@ -630,8 +1004,11 @@ function wmShopUrl($pageNum) {
             if (addBtn) addBtn.remove();
 
             const html =
-                '<span class="wm-in-cart"><i class="fas fa-check-circle"></i> In Cart <span class="wm-qty">' + qty + '</span></span>' +
-                '<button type="button" class="wm-plus-btn" data-product-id="' + productId + '" data-product-name="' + productName.replace(/"/g, '&quot;') + '"><i class="fas fa-plus"></i></button>';
+                '<span class="wm-in-cart" title="Item is in your cart">' +
+                    '<i class="fas fa-check-circle"></i> In Cart ' +
+                    '<span class="wm-qty">' + qty + '</span>' +
+                '</span>' +
+                '<button type="button" class="wm-plus-btn" data-product-id="' + productId + '" data-product-name="' + productName.replace(/"/g, '&quot;') + '" title="Add one more to cart"><i class="fas fa-plus"></i></button>';
 
             if (heartBtn) heartBtn.insertAdjacentHTML('beforebegin', html);
             else actionsRow.insertAdjacentHTML('afterbegin', html);
@@ -644,6 +1021,7 @@ function wmShopUrl($pageNum) {
             button.addEventListener('click', function(e) {
                 e.preventDefault();
                 e.stopPropagation();
+
                 if (this.disabled) return;
 
                 if (!isLoggedIn) {
@@ -680,7 +1058,8 @@ function wmShopUrl($pageNum) {
                         showToast(data.message || 'Failed to add to cart', 'error');
                     }
                 })
-                .catch(function() {
+                .catch(function(error) {
+                    console.error('Error:', error);
                     button.innerHTML = originalText;
                     button.disabled = false;
                     showToast('An error occurred. Please try again.', 'error');
@@ -693,6 +1072,7 @@ function wmShopUrl($pageNum) {
             btn.addEventListener('click', function(e) {
                 e.preventDefault();
                 e.stopPropagation();
+
                 if (this.disabled) return;
 
                 if (!isLoggedIn) {
@@ -719,6 +1099,7 @@ function wmShopUrl($pageNum) {
                 .then(function(data) {
                     btn.disabled = false;
                     btn.innerHTML = originalHTML;
+
                     if (data.success) {
                         const pill = actionsRow.querySelector('.wm-in-cart .wm-qty');
                         if (pill) {
@@ -731,7 +1112,8 @@ function wmShopUrl($pageNum) {
                         showToast(data.message || 'Could not add more', 'error');
                     }
                 })
-                .catch(function() {
+                .catch(function(error) {
+                    console.error('Error:', error);
                     btn.disabled = false;
                     btn.innerHTML = originalHTML;
                     showToast('An error occurred. Please try again.', 'error');
@@ -770,8 +1152,10 @@ function wmShopUrl($pageNum) {
                             el.classList.toggle('active', added);
                             const icon = el.querySelector('i');
                             if (icon) icon.className = (added ? 'fas' : 'far') + ' fa-heart';
+                            el.title = added ? 'Remove from wishlist' : 'Add to wishlist';
                         });
                         showToast(productName + (added ? ' added to wishlist' : ' removed from wishlist'), added ? 'success' : 'info');
+
                         if (data.wishlist_count !== undefined) {
                             document.querySelectorAll('.wishlist-badge, .wishlist-count').forEach(function(b) { b.textContent = data.wishlist_count; });
                         }
