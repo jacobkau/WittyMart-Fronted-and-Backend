@@ -9,7 +9,7 @@ ob_start();
 header('Content-Type: application/json');
 
 try {
-    require_once __DIR__ . '/../../config.php';
+    require_once __DIR__ . '/../../includes/config.php';
 } catch (Exception $e) {
     ob_clean();
     echo json_encode(['success' => false, 'message' => 'Configuration error: ' . $e->getMessage()]);
