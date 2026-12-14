@@ -1,6 +1,7 @@
 <?php
 require_once 'includes/config.php';
 
+$self          = basename($_SERVER['PHP_SELF']);
 $search        = trim($_GET['q'] ?? '');
 $filter_cat    = trim($_GET['category'] ?? '');
 $sort          = $_GET['sort'] ?? 'default';
@@ -9,9 +10,9 @@ $page          = max(1, intval($_GET['page'] ?? 1));
 $per_page      = 12;
 $offset        = ($page - 1) * $per_page;
 
-$products = [];
+$products       = [];
 $total_products = 0;
-$total_pages = 1;
+$total_pages    = 1;
 
 try {
     $productsColl  = $db->selectCollection('products');
@@ -46,8 +47,13 @@ try {
         default:           $sortSpec = ['created_at' => -1, '_id' => -1]; break;
     }
 
-    $total_products = $productsColl->countDocuments($filter);
-    $total_pages    = max(1, (int)ceil($total_products / $per_page));
+    $total_products = (int)$productsColl->countDocuments($filter);
+    if ($total_products < 1) {
+        $total_products = (int)$productsColl->countDocuments();
+        $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
+    }
+
+    $total_pages = max(1, (int)ceil($total_products / $per_page));
     if ($page > $total_pages) {
         $page   = $total_pages;
         $offset = ($page - 1) * $per_page;
@@ -171,16 +177,34 @@ function buildShopQuery($overrides = []) {
 
         * { box-sizing: border-box; }
 
+        html, body {
+            min-height: 100%;
+            margin: 0;
+            padding: 0;
+        }
+
         body {
             background: var(--bg);
             color: var(--ink);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            min-height: 100vh;
+            overflow-x: hidden;
         }
 
         main {
+            flex: 1 0 auto;
+            width: 100%;
             max-width: 1280px;
             margin: 0 auto;
-            padding: 24px 20px 60px;
+            padding: 24px 20px 50px;
+        }
+
+        footer {
+            flex-shrink: 0;
+            position: relative;
+            z-index: 1;
         }
 
         .shop-header {
@@ -315,7 +339,7 @@ function buildShopQuery($overrides = []) {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
             gap: 20px;
-            margin-bottom: 30px;
+            margin-bottom: 28px;
         }
 
         .product {
@@ -578,6 +602,7 @@ function buildShopQuery($overrides = []) {
             border: 1px solid var(--line);
             border-radius: var(--radius);
             box-shadow: var(--shadow-sm);
+            margin-bottom: 20px;
         }
         .pagination-info {
             font-size: 13px;
@@ -704,7 +729,7 @@ function buildShopQuery($overrides = []) {
                 </div>
             </div>
 
-            <form method="GET" action="" class="shop-toolbar" id="shopFilterForm">
+            <form method="GET" action="<?php echo htmlspecialchars($self); ?>" class="shop-toolbar" id="shopFilterForm">
                 <div class="search-box">
                     <i class="fas fa-search"></i>
                     <input type="text" name="q" value="<?php echo htmlspecialchars($search); ?>" placeholder="Search products by name, description, SKU..." autocomplete="off">
@@ -736,7 +761,7 @@ function buildShopQuery($overrides = []) {
                 </button>
 
                 <?php if ($search || $filter_cat || $stock_only || $sort !== 'default'): ?>
-                    <a href="shop.php" class="reset-btn">
+                    <a href="<?php echo htmlspecialchars($self); ?>" class="reset-btn">
                         <i class="fas fa-times"></i> Reset
                     </a>
                 <?php endif; ?>
@@ -847,7 +872,6 @@ function buildShopQuery($overrides = []) {
                     <?php endforeach; ?>
                 </div>
 
-                <?php if ($total_pages > 1): ?>
                 <div class="pagination">
                     <div class="pagination-info">
                         Showing <strong><?php echo $offset + 1; ?></strong>–<strong><?php echo min($offset + $per_page, $total_products); ?></strong> of <strong><?php echo $total_products; ?></strong> products
@@ -888,13 +912,12 @@ function buildShopQuery($overrides = []) {
                         </a>
                     </div>
                 </div>
-                <?php endif; ?>
 
             <?php else: ?>
                 <div class="no-products">
                     <i class="fas fa-box-open"></i>
                     <h3>No Products Found</h3>
-                    <p>Try adjusting your search or filters<?php echo ($search || $filter_cat || $stock_only) ? ', or <a href="shop.php" style="color:var(--brand);font-weight:600;">reset all filters</a>' : ''; ?>.</p>
+                    <p>Try adjusting your search or filters<?php echo ($search || $filter_cat || $stock_only) ? ', or <a href="' . htmlspecialchars($self) . '" style="color:var(--brand);font-weight:600;">reset all filters</a>' : ''; ?>.</p>
                 </div>
             <?php endif; ?>
         </section>
