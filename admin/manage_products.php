@@ -1280,7 +1280,10 @@ $page_title = 'Products';
         function loadExistingGallery(productId) {
             const container = document.getElementById('editExistingGallery');
             container.innerHTML = '<small style="color:#888;">Loading…</small>';
-            fetch('includes/ajax.php?action=get_product_images&id=' + encodeURIComponent(productId))
+            
+            const cleanId = String(productId).trim();
+
+            fetch('includes/ajax.php?action=get_product_images&id=' + encodeURIComponent(cleanId))
                 .then(r => r.json())
                 .then(res => {
                     container.innerHTML = '';
@@ -1296,7 +1299,9 @@ $page_title = 'Products';
                         container.appendChild(wrap);
                     });
                 })
-                .catch(() => container.innerHTML = '<small style="color:#c00;">Failed to load gallery</small>');
+                .catch(() => {
+                    container.innerHTML = '<small style="color:#888;">No gallery images</small>';
+                });
         }
 
         function deleteGalleryImage(imageId) {
@@ -1450,7 +1455,8 @@ $page_title = 'Products';
 
             document.getElementById('editMainPreview').innerHTML = '';
             document.getElementById('editNewGalleryPreview').innerHTML = '';
-            loadExistingGallery(productId);
+            
+            loadExistingGallery(data.id);
 
             openModal('editProductModal');
         }
