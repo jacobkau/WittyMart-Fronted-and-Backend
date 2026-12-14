@@ -758,6 +758,39 @@ $page_title = 'Products';
                             </tbody>
                         </table>
                     </div>
+                    
+                    <!-- SERVER-SIDE PAGINATION ADDED HERE -->
+                    <?php if ($total_pages > 1): ?>
+                    <div class="pagination">
+                        <div class="pagination-info">
+                            Showing <strong><?php echo $offset + 1; ?></strong>–<strong><?php echo min($offset + $per_page, $total_products); ?></strong> of <strong><?php echo $total_products; ?></strong>
+                        </div>
+                        <div class="pagination-links">
+                            <a href="?<?php echo buildQueryString(['page' => max(1, $page - 1)]); ?>" class="page-link <?php echo $page <= 1 ? 'disabled' : ''; ?>">
+                                <i class="fas fa-chevron-left"></i>
+                            </a>
+                            <?php
+                            $startP = max(1, $page - 2);
+                            $endP   = min($total_pages, $page + 2);
+                            if ($startP > 1) {
+                                echo '<a href="?' . buildQueryString(['page' => 1]) . '" class="page-link">1</a>';
+                                if ($startP > 2) echo '<span class="page-ellipsis">…</span>';
+                            }
+                            for ($i = $startP; $i <= $endP; $i++):
+                            ?>
+                                <a href="?<?php echo buildQueryString(['page' => $i]); ?>" class="page-link <?php echo $i === $page ? 'active' : ''; ?>"><?php echo $i; ?></a>
+                            <?php endfor; ?>
+                            <?php if ($endP < $total_pages): ?>
+                                <?php if ($endP < $total_pages - 1) echo '<span class="page-ellipsis">…</span>'; ?>
+                                <a href="?<?php echo buildQueryString(['page' => $total_pages]); ?>" class="page-link"><?php echo $total_pages; ?></a>
+                            <?php endif; ?>
+                            <a href="?<?php echo buildQueryString(['page' => min($total_pages, $page + 1)]); ?>" class="page-link <?php echo $page >= $total_pages ? 'disabled' : ''; ?>">
+                                <i class="fas fa-chevron-right"></i>
+                            </a>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+
                 <?php else: ?>
                     <div style="text-align:center; padding:60px 20px; color:#888;">
                         <i class="fas fa-box-open" style="font-size:56px; display:block; margin-bottom:16px; opacity:0.3;"></i>
@@ -1146,8 +1179,13 @@ $page_title = 'Products';
                 return params.toString();
             }
 
-            function liveSearch() {
-                const query = buildQuery();
+            function liveSearch(overridePage) {
+                const params = new URLSearchParams(buildQuery());
+                if (overridePage) {
+                    params.set('page', overridePage);
+                }
+                const query = params.toString();
+                
                 searchWrap.classList.add('loading');
                 tableContainer.style.opacity = '0.5';
 
@@ -1201,12 +1239,16 @@ $page_title = 'Products';
                                     e.preventDefault();
                                     if (this.classList.contains('disabled') || this.classList.contains('active')) return;
                                     const pageNum = this.dataset.page;
+                                    
+                                    // Update browser URL without reloading
                                     const url = new URL(window.location.href);
                                     const curParams = new URLSearchParams(buildQuery());
                                     curParams.forEach((v, k) => url.searchParams.set(k, v));
                                     url.searchParams.set('page', pageNum);
                                     history.replaceState({}, '', url);
-                                    liveSearch();
+                                    
+                                    // Fetch the correct page
+                                    liveSearch(pageNum);
                                 });
                             });
                         }
@@ -1214,8 +1256,12 @@ $page_title = 'Products';
                         if (resultsCount) {
                             resultsCount.innerHTML = 'Showing <strong>' + res.shown + '</strong> of <strong>' + res.total + '</strong> products';
                         }
-                        const newUrl = window.location.pathname + (query ? '?' + query : '');
-                        history.replaceState({}, '', newUrl);
+                        
+                        // Update URL (only if page not explicitly overridden by pagination click, which handles its own URL)
+                        if (!overridePage) {
+                            const newUrl = window.location.pathname + (query ? '?' + query : '');
+                            history.replaceState({}, '', newUrl);
+                        }
                     })
                     .catch(err => {
                         console.error(err);
