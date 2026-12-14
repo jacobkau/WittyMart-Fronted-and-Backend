@@ -232,16 +232,17 @@ try {
             $per_page      = 12;
             $offset        = ($page - 1) * $per_page;
 
-            switch ($sort) {
-                case 'oldest':     $sortSpec = ['created_at' => 1]; break;
-                case 'name':       $sortSpec = ['name' => 1]; break;
-                case 'price_low':  $sortSpec = ['price' => 1]; break;
-                case 'price_high': $sortSpec = ['price' => -1]; break;
-                case 'stock_low':  $sortSpec = ['stock' => 1]; break;
-                case 'newest':
-                default:           $sortSpec = ['created_at' => -1]; break;
-            }
 
+        switch ($sort) {
+    case 'oldest':     $sortSpec = ['created_at' => 1, '_id' => 1]; break;
+    case 'name':       $sortSpec = ['name' => 1, '_id' => 1]; break;
+    case 'price_low':  $sortSpec = ['price' => 1, '_id' => 1]; break;
+    case 'price_high': $sortSpec = ['price' => -1, '_id' => 1]; break;
+    case 'stock_low':  $sortSpec = ['stock' => 1, '_id' => 1]; break;
+    case 'newest':
+    default:           $sortSpec = ['created_at' => -1, '_id' => -1]; break;
+}
+         
             $and = [];
             if ($search !== '') {
                 $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
