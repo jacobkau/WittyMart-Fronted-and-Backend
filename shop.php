@@ -3,18 +3,21 @@ require_once 'includes/config.php';
 
 $products = [];
 try {
+    // Deterministic sort with _id tie-breaker so products never shift across queries
     $cursor = $db->selectCollection('products')->find(
         ['$or' => [['status' => 'active'], ['status' => null]]],
-        ['sort' => ['created_at' => -1]]
+        ['sort' => ['created_at' => -1, '_id' => -1]]
     );
 
     $catNames = [];
     $catsColl = $db->selectCollection('categories');
+    $suppliersColl = $db->selectCollection('suppliers');
+    $supNames = [];
 
     foreach ($cursor as $p) {
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
-        if ($arr['price'] instanceof MongoDB\BSON\Decimal128) {
+        if (isset($arr['price']) && $arr['price'] instanceof MongoDB\BSON\Decimal128) {
             $arr['price'] = (float)$arr['price']->__toString();
         } else {
             $arr['price'] = (float)($arr['price'] ?? 0);
@@ -30,6 +33,18 @@ try {
             }
         }
         $arr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
+
+        $sid = (string)($p['supplier_id'] ?? '');
+        if ($sid !== '' && !isset($supNames[$sid])) {
+            try {
+                $sup = $suppliersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($sid)]);
+                $supNames[$sid] = $sup['name'] ?? '';
+            } catch (Exception $e) {
+                $supNames[$sid] = '';
+            }
+        }
+        $arr['supplier_name'] = $supNames[$sid] ?? ($p['supplier'] ?? '');
+
         $products[] = $arr;
     }
 } catch (Exception $e) {
@@ -76,60 +91,509 @@ if ($isLoggedIn) {
     <link rel="icon" type="image/png" href="images/logo.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        .product-image-container { position: relative; width: 100%; height: 200px; overflow: hidden; border-radius: 8px; background: #f5f5f5; margin-bottom: 10px; }
-        .product-image-container img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.3s ease; }
-        .product:hover .product-image-container img { transform: scale(1.05); }
-        .cloudinary-badge { position: absolute; top: 8px; right: 8px; background: rgba(52, 72, 197, 0.9); color: white; font-size: 9px; padding: 2px 8px; border-radius: 10px; font-weight: 600; letter-spacing: 0.5px; z-index: 2; }
-        .wishlist-btn { position: absolute; top: 8px; left: 8px; width: 34px; height: 34px; border-radius: 50%; background: rgba(255, 255, 255, 0.95); border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #999; font-size: 15px; transition: all 0.25s ease; z-index: 3; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
-        .wishlist-btn:hover { transform: scale(1.1); color: #e91e63; background: #fff; }
-        .wishlist-btn.active { color: #e91e63; background: #fff; }
+        :root {
+            --brand: #05573c;
+            --brand-dark: #03402c;
+            --brand-light: #e8f5f0;
+            --accent: #e91e63;
+            --ink: #1a1a1a;
+            --muted: #6b7280;
+            --line: #e5e7eb;
+            --bg: #f7f8fa;
+            --card: #ffffff;
+            --radius: 12px;
+            --shadow-sm: 0 1px 3px rgba(0,0,0,0.06);
+            --shadow-md: 0 6px 20px rgba(0,0,0,0.08);
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            background: var(--bg);
+            color: var(--ink);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        main {
+            max-width: 1280px;
+            margin: 0 auto;
+            padding: 24px 20px 60px;
+        }
+
+        /* ---------- Page Header ---------- */
+        .shop-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            flex-wrap: wrap;
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .shop-header h2 {
+            font-size: 28px;
+            font-weight: 800;
+            margin: 0;
+            letter-spacing: -0.02em;
+            color: var(--ink);
+        }
+        .shop-header h2 span { color: var(--brand); }
+        .shop-header p {
+            margin: 4px 0 0;
+            color: var(--muted);
+            font-size: 14px;
+        }
+        .shop-count-pill {
+            background: var(--card);
+            border: 1px solid var(--line);
+            padding: 8px 14px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--muted);
+            box-shadow: var(--shadow-sm);
+        }
+        .shop-count-pill strong { color: var(--brand); }
+
+        /* ---------- Toolbar ---------- */
+        .shop-toolbar {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            padding: 14px 16px;
+            margin-bottom: 24px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            box-shadow: var(--shadow-sm);
+        }
+        .search-box {
+            flex: 1 1 280px;
+            position: relative;
+            min-width: 220px;
+        }
+        .search-box i {
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #9ca3af;
+            font-size: 14px;
+            pointer-events: none;
+        }
+        .search-box input {
+            width: 100%;
+            padding: 10px 38px 10px 38px;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: #fafafa;
+            font-size: 14px;
+            color: var(--ink);
+            transition: all 0.2s ease;
+        }
+        .search-box input:focus {
+            outline: none;
+            border-color: var(--brand);
+            background: #fff;
+            box-shadow: 0 0 0 3px rgba(5, 87, 60, 0.12);
+        }
+        .search-box .clear-btn {
+            position: absolute;
+            right: 8px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border: none;
+            background: #e5e7eb;
+            color: #6b7280;
+            cursor: pointer;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+        }
+        .search-box .clear-btn.visible { display: flex; }
+
+        .filter-select {
+            padding: 10px 34px 10px 14px;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background-color: #fff;
+            background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20292.4%20292.4%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E");
+            background-repeat: no-repeat;
+            background-position: right 12px center;
+            background-size: 10px;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--ink);
+            cursor: pointer;
+            appearance: none;
+            -webkit-appearance: none;
+            min-width: 140px;
+            transition: border-color 0.2s ease;
+        }
+        .filter-select:focus {
+            outline: none;
+            border-color: var(--brand);
+        }
+
+        .filter-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 10px 14px;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            background: #fff;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--muted);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            user-select: none;
+        }
+        .filter-toggle:hover { border-color: var(--brand); color: var(--brand); }
+        .filter-toggle input { accent-color: var(--brand); cursor: pointer; }
+
+        .reset-btn {
+            padding: 10px 14px;
+            border: none;
+            border-radius: 10px;
+            background: #f3f4f6;
+            color: var(--muted);
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.2s ease;
+            text-decoration: none;
+        }
+        .reset-btn:hover { background: #e5e7eb; color: var(--ink); }
+
+        /* ---------- Products Grid ---------- */
+        .products-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .product {
+            background: var(--card);
+            border-radius: var(--radius);
+            border: 1px solid var(--line);
+            overflow: hidden;
+            transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+        .product:hover {
+            transform: translateY(-4px);
+            box-shadow: var(--shadow-md);
+            border-color: #d1d5db;
+        }
+        .product.hidden { display: none; }
+
+        .product-image-container {
+            position: relative;
+            width: 100%;
+            height: 210px;
+            overflow: hidden;
+            background: #f3f4f6;
+        }
+        .product-image-container img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.4s ease;
+        }
+        .product:hover .product-image-container img { transform: scale(1.06); }
+
+        .cloudinary-badge {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(52, 72, 197, 0.92);
+            color: #fff;
+            font-size: 9px;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            z-index: 2;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .wishlist-btn {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            background: rgba(255,255,255,0.95);
+            border: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #9ca3af;
+            font-size: 15px;
+            transition: all 0.25s ease;
+            z-index: 3;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+        }
+        .wishlist-btn:hover { transform: scale(1.1); color: var(--accent); background: #fff; }
+        .wishlist-btn.active { color: var(--accent); background: #fff; }
         .wishlist-btn.loading { pointer-events: none; opacity: 0.7; }
-        .product { background: #fff; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.08); overflow: hidden; transition: transform 0.3s ease, box-shadow 0.3s ease; padding: 15px; text-align: center; display: flex; flex-direction: column; }
-        .product:hover { transform: translateY(-5px); box-shadow: 0 5px 20px rgba(0,0,0,0.15); }
-        .product .product-link { text-decoration: none; color: inherit; display: block; }
-        .product h3 { font-size: 16px; margin: 10px 0 5px; color: #333; transition: color 0.3s ease; }
-        .product h3:hover { color: #05573c; }
-        .product p { font-size: 13px; color: #666; margin: 5px 0; }
-        .product .price { font-size: 18px; font-weight: 700; color: #05573c; display: block; margin: 8px 0; }
-        .product-actions { display: flex; gap: 8px; margin-top: auto; align-items: stretch; width: 100%; }
-        .product .add-to-cart { background: #05573c; color: #fff; border: none; padding: 10px 12px; border-radius: 6px; cursor: pointer; font-weight: 600; transition: all 0.3s ease; flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; justify-content: center; gap: 6px; }
-        .product .add-to-cart:hover:not(:disabled) { background: #03402c; }
-        .product .add-to-cart:disabled { opacity: 0.7; cursor: not-allowed; }
-        .product .add-to-cart.added { background: #28a745; }
-        .product .add-to-cart.error { background: #dc3545; }
-        .product .in-cart-pill { background: #e8f5f0; color: #05573c; border: 1.5px solid #05573c; padding: 10px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .product .in-cart-pill i { color: #05573c; }
-        .product .in-cart-pill .qty-badge { background: #05573c; color: #fff; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; min-width: 20px; text-align: center; }
-        .product .add-more-btn { background: #05573c; color: #fff; border: none; width: 42px; min-width: 42px; height: 42px; border-radius: 6px; cursor: pointer; font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: center; transition: all 0.25s ease; flex-shrink: 0; box-shadow: 0 2px 6px rgba(5, 87, 60, 0.25); }
-        .product .add-more-btn:hover:not(:disabled) { background: #03402c; transform: scale(1.06); }
-        .product .add-more-btn:active:not(:disabled) { transform: scale(0.96); }
-        .product .add-more-btn:disabled { opacity: 0.7; cursor: not-allowed; }
-        .product .add-to-wishlist-inline { background: #fff; color: #e91e63; border: 1.5px solid #e91e63; border-radius: 6px; cursor: pointer; font-weight: 600; transition: all 0.25s ease; width: 42px; min-width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; padding: 0; font-size: 16px; flex-shrink: 0; }
-        .product .add-to-wishlist-inline:hover:not(:disabled) { background: #e91e63; color: #fff; transform: scale(1.05); }
-        .product .add-to-wishlist-inline.active { background: #e91e63; color: #fff; }
-        .product .add-to-wishlist-inline.active i { animation: heartPop 0.4s ease; }
-        .product .add-to-wishlist-inline:disabled { opacity: 0.7; cursor: not-allowed; }
-        @keyframes heartPop { 0% { transform: scale(1); } 50% { transform: scale(1.4); } 100% { transform: scale(1); } }
-        .product .stock-badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; margin-top: 5px; margin-bottom: 8px; align-self: center; }
-        .stock-badge.in-stock { background: #d4edda; color: #155724; }
-        .stock-badge.out-of-stock { background: #f8d7da; color: #721c24; }
-        .products-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 25px; margin-bottom: 20px; }
-        .no-products { text-align: center; padding: 60px 20px; color: #888; }
-        .no-products i { font-size: 60px; display: block; margin-bottom: 20px; opacity: 0.3; }
-        .no-products h3 { font-size: 24px; margin-bottom: 10px; color: #555; }
-        .toast { position: fixed; bottom: 20px; right: 20px; padding: 15px 25px; border-radius: 8px; color: #fff; font-weight: 600; z-index: 9999; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
+
+        .product-body {
+            padding: 14px 16px 16px;
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+        }
+
+        .product-category {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: var(--muted);
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
+        .product-link { text-decoration: none; color: inherit; display: block; }
+        .product h3 {
+            font-size: 15px;
+            font-weight: 700;
+            margin: 0 0 4px;
+            color: var(--ink);
+            line-height: 1.3;
+            transition: color 0.2s ease;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            min-height: 39px;
+        }
+        .product h3:hover { color: var(--brand); }
+
+        .product p.desc {
+            font-size: 12.5px;
+            color: var(--muted);
+            margin: 4px 0 10px;
+            line-height: 1.5;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+
+        .price-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            gap: 8px;
+        }
+        .product .price {
+            font-size: 18px;
+            font-weight: 800;
+            color: var(--brand);
+            letter-spacing: -0.01em;
+        }
+
+        .stock-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .stock-badge.in-stock { background: #dcfce7; color: #166534; }
+        .stock-badge.low-stock { background: #fef3c7; color: #92400e; }
+        .stock-badge.out-of-stock { background: #fee2e2; color: #991b1b; }
+
+        .product-actions {
+            display: flex;
+            gap: 8px;
+            margin-top: auto;
+            align-items: stretch;
+            width: 100%;
+        }
+
+        .add-to-cart {
+            background: var(--brand);
+            color: #fff;
+            border: none;
+            padding: 10px 12px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 700;
+            transition: all 0.2s ease;
+            flex: 1;
+            min-width: 0;
+            font-size: 13px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+        .add-to-cart:hover:not(:disabled) { background: var(--brand-dark); }
+        .add-to-cart:disabled { opacity: 0.65; cursor: not-allowed; background: #9ca3af; }
+        .add-to-cart.added { background: #16a34a; }
+        .add-to-cart.error { background: #dc2626; }
+
+        .in-cart-pill {
+            background: var(--brand-light);
+            color: var(--brand);
+            border: 1.5px solid var(--brand);
+            padding: 10px 10px;
+            border-radius: 8px;
+            font-size: 12.5px;
+            font-weight: 700;
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            white-space: nowrap;
+        }
+        .in-cart-pill .qty-badge {
+            background: var(--brand);
+            color: #fff;
+            font-size: 10.5px;
+            font-weight: 800;
+            padding: 1px 6px;
+            border-radius: 999px;
+            min-width: 18px;
+            text-align: center;
+        }
+
+        .add-more-btn {
+            background: var(--brand);
+            color: #fff;
+            border: none;
+            width: 40px;
+            min-width: 40px;
+            height: 40px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+            flex-shrink: 0;
+        }
+        .add-more-btn:hover:not(:disabled) { background: var(--brand-dark); transform: scale(1.05); }
+        .add-more-btn:disabled { opacity: 0.7; cursor: not-allowed; }
+
+        .add-to-wishlist-inline {
+            background: #fff;
+            color: var(--accent);
+            border: 1.5px solid #fecdd3;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.2s ease;
+            width: 40px;
+            min-width: 40px;
+            height: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            font-size: 15px;
+            flex-shrink: 0;
+        }
+        .add-to-wishlist-inline:hover:not(:disabled) {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent);
+            transform: scale(1.05);
+        }
+        .add-to-wishlist-inline.active {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent);
+        }
+        .add-to-wishlist-inline.active i { animation: heartPop 0.4s ease; }
+        .add-to-wishlist-inline:disabled { opacity: 0.7; cursor: not-allowed; }
+        @keyframes heartPop {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.4); }
+            100% { transform: scale(1); }
+        }
+
+        /* ---------- Empty State ---------- */
+        .no-products {
+            text-align: center;
+            padding: 80px 20px;
+            color: var(--muted);
+            background: var(--card);
+            border: 1px dashed var(--line);
+            border-radius: var(--radius);
+        }
+        .no-products i { font-size: 56px; display: block; margin-bottom: 16px; opacity: 0.3; }
+        .no-products h3 { font-size: 20px; margin: 0 0 8px; color: var(--ink); font-weight: 700; }
+        .no-products p { margin: 0; font-size: 14px; }
+
+        /* ---------- Toast ---------- */
+        .toast {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            padding: 14px 20px;
+            border-radius: 10px;
+            color: #fff;
+            font-weight: 600;
+            font-size: 14px;
+            z-index: 9999;
+            transform: translateY(100px);
+            opacity: 0;
+            transition: all 0.3s ease;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            max-width: 90vw;
+        }
         .toast.show { transform: translateY(0); opacity: 1; }
-        .toast.success { background: #28a745; }
-        .toast.error   { background: #dc3545; }
-        .toast.info    { background: #17a2b8; }
+        .toast.success { background: #16a34a; }
+        .toast.error   { background: #dc2626; }
+        .toast.info    { background: #2563eb; }
+
+        /* ---------- Responsive ---------- */
         @media (max-width: 768px) {
-            .products-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 15px; }
+            main { padding: 16px 14px 40px; }
+            .shop-header h2 { font-size: 22px; }
+            .products-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
             .product-image-container { height: 150px; }
-            .product-actions { flex-direction: row; gap: 6px; }
-            .product .add-to-cart,
-            .product .in-cart-pill { font-size: 12px; padding: 8px 8px; }
-            .product .add-to-wishlist-inline,
-            .product .add-more-btn { width: 38px; min-width: 38px; height: 38px; font-size: 14px; }
+            .product-body { padding: 12px; }
+            .product h3 { font-size: 13.5px; min-height: 36px; }
+            .product p.desc { display: none; }
+            .product .price { font-size: 15px; }
+            .add-to-cart, .in-cart-pill { font-size: 12px; padding: 8px 8px; }
+            .add-to-wishlist-inline, .add-more-btn { width: 36px; min-width: 36px; height: 36px; font-size: 13px; }
+            .filter-select, .search-box input, .filter-toggle { font-size: 13px; padding: 9px 12px; }
+            .filter-select { padding-right: 30px; min-width: 120px; }
         }
     </style>
 </head>
@@ -141,10 +605,57 @@ if ($isLoggedIn) {
 
     <main>
         <section class="products-section">
-            <h2>Our <span>Smart Picks</span></h2>
+            <div class="shop-header">
+                <div>
+                    <h2>Our <span>Smart Picks</span></h2>
+                    <p>Curated products across electronics, fashion, home &amp; more.</p>
+                </div>
+                <div class="shop-count-pill">
+                    <i class="fas fa-box"></i> <strong id="visibleCount"><?php echo count($products); ?></strong> products available
+                </div>
+            </div>
+
+            <!-- Toolbar -->
+            <div class="shop-toolbar">
+                <div class="search-box" id="searchBox">
+                    <i class="fas fa-search"></i>
+                    <input type="text" id="productSearch" placeholder="Search products by name, category..." autocomplete="off">
+                    <button type="button" class="clear-btn" id="clearSearchBtn" title="Clear"><i class="fas fa-times"></i></button>
+                </div>
+
+                <select id="categoryFilter" class="filter-select" aria-label="Filter by category">
+                    <option value="">All Categories</option>
+                    <?php
+                    $uniqueCats = [];
+                    foreach ($products as $p) {
+                        $cn = $p['category_name'] ?? 'Uncategorized';
+                        if ($cn !== '' && !in_array($cn, $uniqueCats)) $uniqueCats[] = $cn;
+                    }
+                    sort($uniqueCats);
+                    foreach ($uniqueCats as $cn): ?>
+                        <option value="<?php echo htmlspecialchars($cn); ?>"><?php echo htmlspecialchars($cn); ?></option>
+                    <?php endforeach; ?>
+                </select>
+
+                <select id="sortFilter" class="filter-select" aria-label="Sort products">
+                    <option value="default">Sort: Featured</option>
+                    <option value="price_low">Price: Low → High</option>
+                    <option value="price_high">Price: High → Low</option>
+                    <option value="name_asc">Name: A → Z</option>
+                </select>
+
+                <label class="filter-toggle" title="Show only in-stock items">
+                    <input type="checkbox" id="inStockOnly">
+                    In Stock Only
+                </label>
+
+                <button type="button" class="reset-btn" id="resetFiltersBtn" style="display:none;">
+                    <i class="fas fa-times"></i> Reset
+                </button>
+            </div>
 
             <?php if (!empty($products)): ?>
-                <div class="products-grid">
+                <div class="products-grid" id="productsGrid">
                     <?php foreach ($products as $product): ?>
                         <?php
                         $pid = $product['id'];
@@ -153,12 +664,34 @@ if ($isLoggedIn) {
                         $in_cart = $cart_qty > 0;
                         $stock_val = intval($product['stock'] ?? 0);
                         $is_cloudinary = !empty($product['image_url']) && strpos($product['image_url'], 'cloudinary.com') !== false;
+
+                        // Decode HTML entities in product name for clean display
+                        $clean_name = html_entity_decode($product['name'] ?? '', ENT_QUOTES, 'UTF-8');
+                        $clean_desc = html_entity_decode($product['description'] ?? '', ENT_QUOTES, 'UTF-8');
+                        $clean_cat  = $product['category_name'] ?? 'Uncategorized';
+
+                        if ($stock_val <= 0) {
+                            $stock_class = 'out-of-stock';
+                            $stock_text  = 'Out of Stock';
+                        } elseif ($stock_val <= 5) {
+                            $stock_class = 'low-stock';
+                            $stock_text  = 'Only ' . $stock_val . ' left';
+                        } else {
+                            $stock_class = 'in-stock';
+                            $stock_text  = 'In Stock';
+                        }
                         ?>
-                        <div class="product" data-product-id="<?php echo htmlspecialchars($pid); ?>">
+                        <div class="product"
+                             data-product-id="<?php echo htmlspecialchars($pid); ?>"
+                             data-name="<?php echo htmlspecialchars(strtolower($clean_name)); ?>"
+                             data-category="<?php echo htmlspecialchars(strtolower($clean_cat)); ?>"
+                             data-price="<?php echo htmlspecialchars($product['price']); ?>"
+                             data-stock="<?php echo $stock_val; ?>">
+
                             <div class="product-image-container">
                                 <button class="wishlist-btn <?php echo $in_wishlist ? 'active' : ''; ?>"
                                         data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                                        data-product-name="<?php echo htmlspecialchars($product['name']); ?>"
+                                        data-product-name="<?php echo htmlspecialchars($clean_name); ?>"
                                         title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
                                         aria-label="Toggle wishlist">
                                     <i class="<?php echo $in_wishlist ? 'fas' : 'far'; ?> fa-heart"></i>
@@ -166,7 +699,8 @@ if ($isLoggedIn) {
 
                                 <a href="product.php?id=<?php echo urlencode($pid); ?>" class="product-link">
                                     <img src="<?php echo htmlspecialchars(getProductImage($product['image'] ?? null, $product['image_url'] ?? null)); ?>"
-                                         alt="<?php echo htmlspecialchars($product['name']); ?>"
+                                         alt="<?php echo htmlspecialchars($clean_name); ?>"
+                                         loading="lazy"
                                          onerror="this.onerror=null; this.src='uploads/products/no-image.png';">
                                 </a>
 
@@ -175,52 +709,72 @@ if ($isLoggedIn) {
                                 <?php endif; ?>
                             </div>
 
-                            <a href="product.php?id=<?php echo urlencode($pid); ?>" class="product-link">
-                                <h3><?php echo htmlspecialchars($product['name']); ?></h3>
-                            </a>
-                            <p><?php echo htmlspecialchars(substr($product['description'] ?? '', 0, 60)); ?>...</p>
-                            <span class="price">Ksh <?php echo number_format($product['price'], 0); ?></span>
-                            <span class="stock-badge <?php echo $stock_val > 0 ? 'in-stock' : 'out-of-stock'; ?>">
-                                <?php echo $stock_val > 0 ? 'In Stock' : 'Out of Stock'; ?>
-                            </span>
+                            <div class="product-body">
+                                <div class="product-category"><?php echo htmlspecialchars($clean_cat); ?></div>
 
-                            <div class="product-actions" data-product-id="<?php echo htmlspecialchars($pid); ?>">
-                                <?php if ($stock_val <= 0): ?>
-                                    <button class="add-to-cart" disabled>
-                                        <i class="fas fa-times-circle"></i> Out of Stock
-                                    </button>
-                                <?php elseif ($in_cart): ?>
-                                    <span class="in-cart-pill" title="Item is in your cart">
-                                        <i class="fas fa-check-circle"></i>
-                                        In Cart
-                                        <span class="qty-badge"><?php echo $cart_qty; ?></span>
+                                <a href="product.php?id=<?php echo urlencode($pid); ?>" class="product-link">
+                                    <h3><?php echo htmlspecialchars($clean_name); ?></h3>
+                                </a>
+
+                                <p class="desc"><?php echo htmlspecialchars(substr($clean_desc, 0, 70)); ?><?php echo strlen($clean_desc) > 70 ? '…' : ''; ?></p>
+
+                                <div class="price-row">
+                                    <span class="price">Ksh <?php echo number_format($product['price'], 0); ?></span>
+                                    <span class="stock-badge <?php echo $stock_class; ?>">
+                                        <?php if ($stock_val > 0): ?>
+                                            <i class="fas fa-check-circle"></i>
+                                        <?php else: ?>
+                                            <i class="fas fa-times-circle"></i>
+                                        <?php endif; ?>
+                                        <?php echo $stock_text; ?>
                                     </span>
+                                </div>
 
-                                    <button type="button"
-                                            class="add-more-btn"
-                                            data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                                            data-product-name="<?php echo htmlspecialchars($product['name']); ?>"
-                                            title="Add one more to cart">
-                                        <i class="fas fa-plus"></i>
-                                    </button>
-                                <?php else: ?>
-                                    <button class="add-to-cart"
-                                            data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                                            data-product-name="<?php echo htmlspecialchars($product['name']); ?>">
-                                        <i class="fas fa-shopping-cart"></i> Add to Cart
-                                    </button>
-                                <?php endif; ?>
+                                <div class="product-actions" data-product-id="<?php echo htmlspecialchars($pid); ?>">
+                                    <?php if ($stock_val <= 0): ?>
+                                        <button class="add-to-cart" disabled>
+                                            <i class="fas fa-ban"></i> Out of Stock
+                                        </button>
+                                    <?php elseif ($in_cart): ?>
+                                        <span class="in-cart-pill" title="Item is in your cart">
+                                            <i class="fas fa-check-circle"></i>
+                                            In Cart
+                                            <span class="qty-badge"><?php echo $cart_qty; ?></span>
+                                        </span>
 
-                                <button class="add-to-wishlist-inline <?php echo $in_wishlist ? 'active' : ''; ?>"
-                                        data-product-id="<?php echo htmlspecialchars($pid); ?>"
-                                        data-product-name="<?php echo htmlspecialchars($product['name']); ?>"
-                                        title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
-                                        aria-label="Toggle wishlist">
-                                    <i class="<?php echo $in_wishlist ? 'fas' : 'far'; ?> fa-heart"></i>
-                                </button>
+                                        <button type="button"
+                                                class="add-more-btn"
+                                                data-product-id="<?php echo htmlspecialchars($pid); ?>"
+                                                data-product-name="<?php echo htmlspecialchars($clean_name); ?>"
+                                                title="Add one more to cart">
+                                            <i class="fas fa-plus"></i>
+                                        </button>
+                                    <?php else: ?>
+                                        <button class="add-to-cart"
+                                                data-product-id="<?php echo htmlspecialchars($pid); ?>"
+                                                data-product-name="<?php echo htmlspecialchars($clean_name); ?>">
+                                            <i class="fas fa-shopping-cart"></i> Add to Cart
+                                        </button>
+                                    <?php endif; ?>
+
+                                    <button class="add-to-wishlist-inline <?php echo $in_wishlist ? 'active' : ''; ?>"
+                                            data-product-id="<?php echo htmlspecialchars($pid); ?>"
+                                            data-product-name="<?php echo htmlspecialchars($clean_name); ?>"
+                                            title="<?php echo $in_wishlist ? 'Remove from wishlist' : 'Add to wishlist'; ?>"
+                                            aria-label="Toggle wishlist">
+                                        <i class="<?php echo $in_wishlist ? 'fas' : 'far'; ?> fa-heart"></i>
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     <?php endforeach; ?>
+                </div>
+
+                <!-- Empty filter state (shown via JS when filters hide everything) -->
+                <div class="no-products" id="filterEmptyState" style="display:none;">
+                    <i class="fas fa-filter-circle-xmark"></i>
+                    <h3>No matching products</h3>
+                    <p>Try adjusting your search or filters.</p>
                 </div>
             <?php else: ?>
                 <div class="no-products">
@@ -239,7 +793,9 @@ if ($isLoggedIn) {
 
         function showToast(message, type = 'success') {
             const toast = document.getElementById('toast');
-            toast.textContent = message;
+            if (!toast) return;
+            const icons = { success: 'fa-check-circle', error: 'fa-exclamation-circle', info: 'fa-info-circle' };
+            toast.innerHTML = '<i class="fas ' + (icons[type] || icons.success) + '"></i><span>' + message + '</span>';
             toast.className = 'toast ' + type;
             void toast.offsetWidth;
             toast.classList.add('show');
@@ -248,16 +804,15 @@ if ($isLoggedIn) {
 
         function updateCartBadge(count) {
             if (count === undefined) return;
-            const badge = document.querySelector('.cart-count, .cart-badge, .cart-badge-sm');
-            if (badge) badge.textContent = count;
+            document.querySelectorAll('.cart-count, .cart-badge, .cart-badge-sm').forEach(b => b.textContent = count);
         }
 
         function switchCardToInCart(actionsRow, qty) {
             const productId = actionsRow.dataset.productId;
-            const productName = actionsRow.querySelector('.add-to-cart')?.dataset.productName || '';
+            const addBtn = actionsRow.querySelector('.add-to-cart');
+            const productName = addBtn?.dataset.productName || '';
             const wishlistBtn = actionsRow.querySelector('.add-to-wishlist-inline');
 
-            const addBtn = actionsRow.querySelector('.add-to-cart');
             if (addBtn) addBtn.remove();
 
             const html = `
@@ -293,7 +848,7 @@ if ($isLoggedIn) {
 
                 if (!isLoggedIn) {
                     showToast('Please login to add items to your cart', 'info');
-                    setTimeout(function() { window.location.href = 'home.php'; }, 1500);
+                    setTimeout(() => { window.location.href = 'home.php'; }, 1500);
                     return;
                 }
 
@@ -417,32 +972,17 @@ if ($isLoggedIn) {
                 .then(data => {
                     if (data.success) {
                         const added = data.added;
-
-                        if (added) {
-                            heartBtn.classList.add('active');
-                            heartBtn.querySelector('i').className = 'fas fa-heart';
-                            heartBtn.title = 'Remove from wishlist';
-
-                            inlineBtn.classList.add('active');
-                            inlineBtn.querySelector('i').className = 'fas fa-heart';
-                            inlineBtn.title = 'Remove from wishlist';
-
-                            showToast(productName + ' added to wishlist', 'success');
-                        } else {
-                            heartBtn.classList.remove('active');
-                            heartBtn.querySelector('i').className = 'far fa-heart';
-                            heartBtn.title = 'Add to wishlist';
-
-                            inlineBtn.classList.remove('active');
-                            inlineBtn.querySelector('i').className = 'far fa-heart';
-                            inlineBtn.title = 'Add to wishlist';
-
-                            showToast(productName + ' removed from wishlist', 'info');
-                        }
+                        [heartBtn, inlineBtn].forEach(el => {
+                            if (!el) return;
+                            el.classList.toggle('active', added);
+                            const icon = el.querySelector('i');
+                            if (icon) icon.className = (added ? 'fas' : 'far') + ' fa-heart';
+                            el.title = added ? 'Remove from wishlist' : 'Add to wishlist';
+                        });
+                        showToast(productName + (added ? ' added to wishlist' : ' removed from wishlist'), added ? 'success' : 'info');
 
                         if (data.wishlist_count !== undefined) {
-                            const badge = document.querySelector('.wishlist-badge, .wishlist-count');
-                            if (badge) badge.textContent = data.wishlist_count;
+                            document.querySelectorAll('.wishlist-badge, .wishlist-count').forEach(b => b.textContent = data.wishlist_count);
                         }
                     } else {
                         showToast(data.message || 'Could not update wishlist', 'error');
@@ -464,6 +1004,97 @@ if ($isLoggedIn) {
                 toggleWishlist(this);
             });
         });
+
+        // ---------- Client-side Search / Filter / Sort ----------
+        (function() {
+            const grid = document.getElementById('productsGrid');
+            if (!grid) return;
+
+            const searchInput   = document.getElementById('productSearch');
+            const clearBtn      = document.getElementById('clearSearchBtn');
+            const catFilter     = document.getElementById('categoryFilter');
+            const sortFilter    = document.getElementById('sortFilter');
+            const inStockOnly   = document.getElementById('inStockOnly');
+            const resetBtn      = document.getElementById('resetFiltersBtn');
+            const emptyState    = document.getElementById('filterEmptyState');
+            const visibleCount  = document.getElementById('visibleCount');
+
+            const cards = Array.from(grid.querySelectorAll('.product'));
+            let debounceTimer;
+
+            function applyFilters() {
+                const q         = (searchInput.value || '').trim().toLowerCase();
+                const category  = (catFilter.value || '').trim().toLowerCase();
+                const stockOnly = inStockOnly.checked;
+
+                let visible = 0;
+
+                cards.forEach(card => {
+                    const name = card.dataset.name || '';
+                    const cat  = card.dataset.category || '';
+                    const stock = parseInt(card.dataset.stock || '0', 10);
+
+                    let match = true;
+                    if (q && !name.includes(q) && !cat.includes(q)) match = false;
+                    if (category && cat !== category) match = false;
+                    if (stockOnly && stock <= 0) match = false;
+
+                    card.classList.toggle('hidden', !match);
+                    if (match) visible++;
+                });
+
+                // Sort
+                const sortBy = sortFilter.value;
+                if (sortBy !== 'default') {
+                    const sorted = [...cards].sort((a, b) => {
+                        const pa = parseFloat(a.dataset.price || '0');
+                        const pb = parseFloat(b.dataset.price || '0');
+                        const na = a.dataset.name || '';
+                        const nb = b.dataset.name || '';
+                        if (sortBy === 'price_low')  return pa - pb;
+                        if (sortBy === 'price_high') return pb - pa;
+                        if (sortBy === 'name_asc')   return na.localeCompare(nb);
+                        return 0;
+                    });
+                    sorted.forEach(c => grid.appendChild(c));
+                }
+
+                if (visibleCount) visibleCount.textContent = visible;
+                if (emptyState) emptyState.style.display = visible === 0 ? 'block' : 'none';
+
+                const hasFilters = q || category || stockOnly || sortBy !== 'default';
+                if (resetBtn) resetBtn.style.display = hasFilters ? 'inline-flex' : 'none';
+                if (clearBtn) clearBtn.classList.toggle('visible', q.length > 0);
+            }
+
+            function debouncedFilter() {
+                clearTimeout(debounceTimer);
+                debounceTimer = setTimeout(applyFilters, 220);
+            }
+
+            if (searchInput) searchInput.addEventListener('input', debouncedFilter);
+            if (catFilter)   catFilter.addEventListener('change', applyFilters);
+            if (sortFilter)  sortFilter.addEventListener('change', applyFilters);
+            if (inStockOnly) inStockOnly.addEventListener('change', applyFilters);
+
+            if (clearBtn) {
+                clearBtn.addEventListener('click', () => {
+                    searchInput.value = '';
+                    applyFilters();
+                    searchInput.focus();
+                });
+            }
+
+            if (resetBtn) {
+                resetBtn.addEventListener('click', () => {
+                    searchInput.value = '';
+                    catFilter.value = '';
+                    sortFilter.value = 'default';
+                    inStockOnly.checked = false;
+                    applyFilters();
+                });
+            }
+        })();
     </script>
 </body>
 </html>
