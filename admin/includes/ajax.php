@@ -88,6 +88,21 @@ function ajaxProductToArray($product) {
         } catch (Exception $e) {}
     }
 
+    // Supplier name resolution (matches manage_products.php logic)
+    $arr['supplier_display_name'] = null;
+    if (!empty($arr['supplier_id'])) {
+        global $db;
+        try {
+            $sup = $db->selectCollection('suppliers')->findOne(
+                ['_id' => new MongoDB\BSON\ObjectId($arr['supplier_id'])],
+                ['projection' => ['name' => 1]]
+            );
+            if ($sup && !empty($sup['name'])) {
+                $arr['supplier_display_name'] = $sup['name'];
+            }
+        } catch (Exception $e) {}
+    }
+
     return $arr;
 }
 
@@ -140,6 +155,7 @@ try {
                     $images[] = $imgArr;
                 }
 
+                // Fallback: if no product_images rows exist, pull from the main product doc
                 if (empty($images)) {
                     $p = $productsColl->findOne(['_id' => $objectId]);
                     if ($p) {
@@ -258,7 +274,9 @@ try {
                 $rows   = iterator_to_array($cursor);
 
                 $catNames = [];
+                $supNames = [];
                 $catsColl = $db->selectCollection('categories');
+                $suppliersColl = $db->selectCollection('suppliers');
 
                 $html = '';
                 foreach ($rows as $product) {
@@ -274,6 +292,19 @@ try {
                         }
                     }
                     if ($cid !== '') $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
+
+                    // Supplier display name resolution (matches server-side)
+                    $sid = (string)($pArr['supplier_id'] ?? '');
+                    if ($sid !== '' && !isset($supNames[$sid])) {
+                        try {
+                            $sup = $suppliersColl->findOne(['_id' => new MongoDB\BSON\ObjectId($sid)]);
+                            $supNames[$sid] = $sup['name'] ?? null;
+                        } catch (Exception $e) {
+                            $supNames[$sid] = null;
+                        }
+                    }
+                    $supplier_display = $supNames[$sid] ?? null;
+                    $supplier_display = $supplier_display ?: ($pArr['supplier'] ?? '');
 
                     $img_src    = getProductImage($pArr['image'] ?? null, $pArr['image_url'] ?? null);
                     $is_cloud   = !empty($pArr['image_url']) && strpos($pArr['image_url'], 'cloudinary.com') !== false;
@@ -298,7 +329,7 @@ try {
                         . '<td><code>' . htmlspecialchars($pArr['sku'] ?? 'N/A') . '</code></td>'
                         . '<td>Ksh ' . number_format((float)$pArr['price'], 0) . '</td>'
                         . '<td>' . $stock_badge . '</td>'
-                        . '<td>' . htmlspecialchars($pArr['supplier'] ?? 'N/A') . '</td>'
+                        . '<td>' . ($supplier_display ? htmlspecialchars($supplier_display) : 'N/A') . '</td>'
                         . '<td>' . htmlspecialchars($pArr['category_name']) . '</td>'
                         . '<td><span class="status-badge status-' . htmlspecialchars($status_val) . '">' . htmlspecialchars($status_val) . '</span></td>'
                         . '<td><div class="action-buttons">'
