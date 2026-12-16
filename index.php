@@ -20,7 +20,7 @@ try {
     error_log('Slider images error: ' . $e->getMessage());
 }
 
-$all_featured_products = [];
+$featured_products = [];
 try {
     $featuredIds = [];
     foreach ($db->selectCollection('featured_products')->find([], ['sort' => ['display_order' => 1]]) as $fp) {
@@ -29,43 +29,33 @@ try {
 
     if (!empty($featuredIds)) {
         $objectIds = [];
-        foreach ($featuredIds as $id) {
+        foreach (array_slice($featuredIds, 0, 8) as $id) {
             try { $objectIds[] = new MongoDB\BSON\ObjectId($id); }
             catch (Exception $e) { continue; }
         }
         if (!empty($objectIds)) {
             $cursor = $db->selectCollection('products')->find(
-                ['_id' => ['$in' => $objectIds], 'status' => ['$in' => ['active', null]]]
+                ['_id' => ['$in' => $objectIds], 'status' => ['$in' => ['active', null]]],
+                ['limit' => 8]
             );
-            $indexed = [];
-            foreach ($cursor as $p) { $indexed[(string)$p['_id']] = (array)$p; }
-            foreach ($featuredIds as $id) {
-                if (isset($indexed[$id])) $all_featured_products[] = $indexed[$id];
-            }
+            foreach ($cursor as $p) { $featured_products[] = (array)$p; }
         }
     }
 } catch (Exception $e) {
     error_log('Featured products error: ' . $e->getMessage());
 }
 
-if (empty($all_featured_products)) {
+if (empty($featured_products)) {
     try {
         $cursor = $db->selectCollection('products')->find(
             ['$or' => [['status' => 'active'], ['status' => null]]],
-            ['sort' => ['created_at' => -1]]
+            ['limit' => 8, 'sort' => ['created_at' => -1]]
         );
-        foreach ($cursor as $p) { $all_featured_products[] = (array)$p; }
+        foreach ($cursor as $p) { $featured_products[] = (array)$p; }
     } catch (Exception $e) {
         error_log('Fallback products error: ' . $e->getMessage());
     }
 }
-
-$feat_page = max(1, intval($_GET['feat_page'] ?? 1));
-$feat_per_page = 4;
-$total_feat_pages = max(1, (int)ceil(count($all_featured_products) / $feat_per_page));
-if ($feat_page > $total_feat_pages) $feat_page = $total_feat_pages;
-$feat_offset = ($feat_page - 1) * $feat_per_page;
-$featured_products = array_slice($all_featured_products, $feat_offset, $feat_per_page);
 
 $testimonials = [];
 try {
@@ -131,7 +121,7 @@ foreach ($categories as $category) {
 }
 
 $cat_page = max(1, intval($_GET['cat_page'] ?? 1));
-$cats_per_page = 2;
+$cats_per_page = 4;
 $total_cat_pages = max(1, (int)ceil(count($categoriesWithProducts) / $cats_per_page));
 if ($cat_page > $total_cat_pages) $cat_page = $total_cat_pages;
 $cat_offset = ($cat_page - 1) * $cats_per_page;
@@ -1307,32 +1297,6 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                         <?php renderHomeProductCard($product, $wishlistIds, $cartQuantities, 'featured'); ?>
                     <?php endforeach; ?>
                 </div>
-
-                <?php if ($total_feat_pages > 1): ?>
-                    <nav class="cat-pagination" aria-label="Featured pagination">
-                        <a href="?feat_page=<?php echo max(1, $feat_page - 1); ?>&cat_page=<?php echo $cat_page; ?>#featured-top"
-                           class="cat-page-link <?php echo $feat_page <= 1 ? 'disabled' : ''; ?>">
-                            <i class="fas fa-chevron-left"></i> Prev
-                        </a>
-
-                        <?php for ($p = 1; $p <= $total_feat_pages; $p++): ?>
-                            <a href="?feat_page=<?php echo $p; ?>&cat_page=<?php echo $cat_page; ?>#featured-top"
-                               class="cat-page-link <?php echo $p === $feat_page ? 'active' : ''; ?>">
-                                <?php echo $p; ?>
-                            </a>
-                        <?php endfor; ?>
-
-                        <a href="?feat_page=<?php echo min($total_feat_pages, $feat_page + 1); ?>&cat_page=<?php echo $cat_page; ?>#featured-top"
-                           class="cat-page-link <?php echo $feat_page >= $total_feat_pages ? 'disabled' : ''; ?>">
-                            Next <i class="fas fa-chevron-right"></i>
-                        </a>
-
-                        <span class="cat-page-info">
-                            Page <?php echo $feat_page; ?> of <?php echo $total_feat_pages; ?>
-                        </span>
-                    </nav>
-                <?php endif; ?>
-
             <?php else: ?>
                 <div class="empty-state">
                     <i class="fas fa-box-open"></i>
@@ -1377,19 +1341,19 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
 
                 <?php if ($total_cat_pages > 1): ?>
                     <nav class="cat-pagination" aria-label="Category pagination">
-                        <a href="?cat_page=<?php echo max(1, $cat_page - 1); ?>&feat_page=<?php echo $feat_page; ?>#categories-top"
+                        <a href="?cat_page=<?php echo max(1, $cat_page - 1); ?>#categories-top"
                            class="cat-page-link <?php echo $cat_page <= 1 ? 'disabled' : ''; ?>">
                             <i class="fas fa-chevron-left"></i> Prev
                         </a>
 
                         <?php for ($p = 1; $p <= $total_cat_pages; $p++): ?>
-                            <a href="?cat_page=<?php echo $p; ?>&feat_page=<?php echo $feat_page; ?>#categories-top"
+                            <a href="?cat_page=<?php echo $p; ?>#categories-top"
                                class="cat-page-link <?php echo $p === $cat_page ? 'active' : ''; ?>">
                                 <?php echo $p; ?>
                             </a>
                         <?php endfor; ?>
 
-                        <a href="?cat_page=<?php echo min($total_cat_pages, $cat_page + 1); ?>&feat_page=<?php echo $feat_page; ?>#categories-top"
+                        <a href="?cat_page=<?php echo min($total_cat_pages, $cat_page + 1); ?>#categories-top"
                            class="cat-page-link <?php echo $cat_page >= $total_cat_pages ? 'disabled' : ''; ?>">
                             Next <i class="fas fa-chevron-right"></i>
                         </a>
