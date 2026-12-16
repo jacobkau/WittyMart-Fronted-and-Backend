@@ -38,11 +38,18 @@ class EmailJsMailer
             error_log('EmailJS server send: missing env vars');
             return false;
         }
+        $templateParams['to_email']  = $templateParams['to_email']  ?? ($templateParams['email'] ?? '');
+        $templateParams['message']   = $templateParams['message']   ?? ($templateParams['body'] ?? '');
+        $templateParams['subject']   = $templateParams['subject']   ?? 'WittyMart Order Confirmation';
+        $templateParams['from_name'] = $templateParams['from_name'] ?? ($templateParams['to_name'] ?? ($templateParams['name'] ?? 'WittyMart'));
+        $templateParams['email'] = $templateParams['email'] ?? $templateParams['to_email'];
+        $templateParams['name']  = $templateParams['name']  ?? $templateParams['from_name'];
+        $templateParams['body']  = $templateParams['body']  ?? $templateParams['message'];
 
-        // Aliases so different EmailJS template variable names still work
-        $templateParams['message'] = $templateParams['message'] ?? ($templateParams['body'] ?? '');
-        $templateParams['email']   = $templateParams['email']   ?? ($templateParams['to_email'] ?? '');
-        $templateParams['name']    = $templateParams['name']    ?? ($templateParams['to_name'] ?? '');
+        if (empty($templateParams['to_email'])) {
+            error_log('EmailJS send skipped: to_email is empty');
+            return false;
+        }
 
         $url = 'https://api.emailjs.com/api/v1.0/email/send';
 
@@ -66,8 +73,8 @@ class EmailJsMailer
                 'Content-Type: application/json',
                 'Origin: https://wittymart.onrender.com',
             ],
-            CURLOPT_TIMEOUT        => 10,
-            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT        => 12,
+            CURLOPT_CONNECTTIMEOUT => 6,
         ]);
 
         $response = curl_exec($ch);
