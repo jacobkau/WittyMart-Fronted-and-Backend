@@ -1,16 +1,34 @@
 <?php
 require_once 'includes/config.php';
 
-$products = [];
+$page     = max(1, (int)($_GET['page'] ?? 1));
+$per_page = 12;
+$offset   = ($page - 1) * $per_page;
+
+$products       = [];
+$total_products = 0;
+$total_pages    = 1;
+
 try {
-    $cursor = $db->selectCollection('products')->find(
-        ['$or' => [['status' => 'active'], ['status' => null]]],
-        ['sort' => ['created_at' => -1]]
-    );
+    $productsColl = $db->selectCollection('products');
+    $catsColl     = $db->selectCollection('categories');
+
+    $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
+
+    $total_products = $productsColl->countDocuments($filter);
+    $total_pages    = max(1, (int)ceil($total_products / $per_page));
+    if ($page > $total_pages) {
+        $page   = $total_pages;
+        $offset = ($page - 1) * $per_page;
+    }
+
+    $cursor = $productsColl->find($filter, [
+        'sort'  => ['created_at' => -1],
+        'skip'  => $offset,
+        'limit' => $per_page,
+    ]);
 
     $catNames = [];
-    $catsColl = $db->selectCollection('categories');
-
     foreach ($cursor as $p) {
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
@@ -23,7 +41,10 @@ try {
         $cid = (string)($p['category_id'] ?? '');
         if ($cid !== '' && !isset($catNames[$cid])) {
             try {
-                $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
+                $cat = $catsColl->findOne(['id' => (int)$cid]);
+                if (!$cat) {
+                    $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
+                }
                 $catNames[$cid] = $cat['name'] ?? 'Uncategorized';
             } catch (Exception $e) {
                 $catNames[$cid] = 'Uncategorized';
@@ -34,7 +55,6 @@ try {
     }
 } catch (Exception $e) {
     error_log('Get products error: ' . $e->getMessage());
-    $products = [];
 }
 
 $isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
@@ -48,7 +68,6 @@ if ($isLoggedIn) {
         }
     } catch (Exception $e) {
         error_log('Get wishlist error: ' . $e->getMessage());
-        $wishlistIds = [];
     }
 }
 
@@ -62,8 +81,16 @@ if ($isLoggedIn) {
         }
     } catch (Exception $e) {
         error_log('Get cart quantities error: ' . $e->getMessage());
-        $cartQuantities = [];
     }
+}
+
+function buildShopQuery($overrides = []) {
+    $params = $_GET;
+    foreach ($overrides as $k => $v) {
+        if ($v === null || $v === '') unset($params[$k]);
+        else $params[$k] = $v;
+    }
+    return http_build_query($params);
 }
 ?>
 <!DOCTYPE html>
@@ -117,6 +144,12 @@ if ($isLoggedIn) {
         .no-products { text-align: center; padding: 60px 20px; color: #888; }
         .no-products i { font-size: 60px; display: block; margin-bottom: 20px; opacity: 0.3; }
         .no-products h3 { font-size: 24px; margin-bottom: 10px; color: #555; }
+        .pagination { display:flex; justify-content:center; align-items:center; gap:4px; flex-wrap:wrap; margin: 30px 0 20px; }
+        .page-link { display:inline-flex; align-items:center; justify-content:center; min-width:38px; height:38px; padding:0 10px; border-radius:8px; background:#fff; border:1px solid #e0e0e0; color:#555; text-decoration:none; font-size:14px; font-weight:600; transition:all .15s ease; }
+        .page-link:hover { background:#e8f5f0; border-color:#05573c; color:#05573c; }
+        .page-link.active { background:#05573c; border-color:#05573c; color:#fff; }
+        .page-link.disabled { opacity:.4; pointer-events:none; }
+        .page-ellipsis { display:inline-flex; align-items:center; justify-content:center; min-width:38px; height:38px; color:#999; font-weight:600; }
         .toast { position: fixed; bottom: 20px; right: 20px; padding: 15px 25px; border-radius: 8px; color: #fff; font-weight: 600; z-index: 9999; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
         .toast.show { transform: translateY(0); opacity: 1; }
         .toast.success { background: #28a745; }
@@ -222,6 +255,44 @@ if ($isLoggedIn) {
                         </div>
                     <?php endforeach; ?>
                 </div>
+
+                <?php if ($total_pages > 1): ?>
+                    <div class="pagination">
+                        <?php $prev_disabled = $page <= 1; ?>
+                        <a href="<?php echo $prev_disabled ? '#' : '?' . buildShopQuery(['page' => $page - 1]); ?>"
+                           class="page-link <?php echo $prev_disabled ? 'disabled' : ''; ?>">
+                            <i class="fas fa-chevron-left"></i>
+                        </a>
+
+                        <?php
+                        $range = 2;
+                        $start = max(1, $page - $range);
+                        $end   = min($total_pages, $page + $range);
+
+                        if ($start > 1) {
+                            echo '<a href="?' . buildShopQuery(['page' => 1]) . '" class="page-link">1</a>';
+                            if ($start > 2) echo '<span class="page-ellipsis">…</span>';
+                        }
+
+                        for ($i = $start; $i <= $end; $i++) {
+                            $active = $i === $page;
+                            echo '<a href="' . ($active ? '#' : '?' . buildShopQuery(['page' => $i])) . '" '
+                               . 'class="page-link ' . ($active ? 'active' : '') . '">' . $i . '</a>';
+                        }
+
+                        if ($end < $total_pages) {
+                            if ($end < $total_pages - 1) echo '<span class="page-ellipsis">…</span>';
+                            echo '<a href="?' . buildShopQuery(['page' => $total_pages]) . '" class="page-link">' . $total_pages . '</a>';
+                        }
+
+                        $next_disabled = $page >= $total_pages;
+                        ?>
+                        <a href="<?php echo $next_disabled ? '#' : '?' . buildShopQuery(['page' => $page + 1]); ?>"
+                           class="page-link <?php echo $next_disabled ? 'disabled' : ''; ?>">
+                            <i class="fas fa-chevron-right"></i>
+                        </a>
+                    </div>
+                <?php endif; ?>
             <?php else: ?>
                 <div class="no-products">
                     <i class="fas fa-box-open"></i>
