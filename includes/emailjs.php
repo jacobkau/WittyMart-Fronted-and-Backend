@@ -7,12 +7,29 @@ class EmailJsMailer
     private $serviceId;
     private $templateId;
 
+    private function getEnv($key, $default = '') {
+        $v = getenv($key);
+        if ($v !== false && $v !== '') return $v;
+        if (!empty($_ENV[$key]))    return $_ENV[$key];
+        if (!empty($_SERVER[$key])) return $_SERVER[$key];
+        return $default;
+    }
+
     public function __construct()
     {
-        $this->publicKey  = getenv('EMAILJS_PUBLIC_KEY')  ?: '';
-        $this->privateKey = getenv('EMAILJS_PRIVATE_KEY') ?: '';
-        $this->serviceId  = getenv('EMAILJS_SERVICE_ID')  ?: '';
-        $this->templateId = getenv('EMAILJS_TEMPLATE_ID') ?: '';
+        $this->publicKey  = $this->getEnv('EMAILJS_PUBLIC_KEY');
+        $this->privateKey = $this->getEnv('EMAILJS_PRIVATE_KEY');
+        $this->serviceId  = $this->getEnv('EMAILJS_SERVICE_ID');
+        $this->templateId = $this->getEnv('EMAILJS_TEMPLATE_ID');
+
+        if (!$this->publicKey || !$this->serviceId || !$this->templateId) {
+            error_log('EmailJS env missing: ' . json_encode([
+                'publicKey'  => (bool)$this->publicKey,
+                'privateKey' => (bool)$this->privateKey,
+                'serviceId'  => (bool)$this->serviceId,
+                'templateId' => (bool)$this->templateId,
+            ]));
+        }
     }
 
     public function send(array $templateParams): bool
@@ -21,6 +38,11 @@ class EmailJsMailer
             error_log('EmailJS server send: missing env vars');
             return false;
         }
+
+        // Aliases so different EmailJS template variable names still work
+        $templateParams['message'] = $templateParams['message'] ?? ($templateParams['body'] ?? '');
+        $templateParams['email']   = $templateParams['email']   ?? ($templateParams['to_email'] ?? '');
+        $templateParams['name']    = $templateParams['name']    ?? ($templateParams['to_name'] ?? '');
 
         $url = 'https://api.emailjs.com/api/v1.0/email/send';
 
@@ -44,8 +66,8 @@ class EmailJsMailer
                 'Content-Type: application/json',
                 'Origin: https://wittymart.onrender.com',
             ],
-            CURLOPT_TIMEOUT        => 20,
-            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_TIMEOUT        => 10,
+            CURLOPT_CONNECTTIMEOUT => 5,
         ]);
 
         $response = curl_exec($ch);
