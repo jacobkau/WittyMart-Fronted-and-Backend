@@ -108,6 +108,23 @@ try {
 
 $user = getCurrentUser();
 
+// Resolve recipient email from any available source
+$recipientEmail = '';
+if (!empty($user['email'])) {
+    $recipientEmail = $user['email'];
+} elseif (!empty($_SESSION['user_email'])) {
+    $recipientEmail = $_SESSION['user_email'];
+} elseif ($order && !empty($order['customer_email'])) {
+    $recipientEmail = $order['customer_email'];
+} elseif ($order && !empty($order['email'])) {
+    $recipientEmail = $order['email'];
+} elseif ($order && !empty($order['delivery_email'])) {
+    $recipientEmail = $order['delivery_email'];
+}
+
+$recipientName = $user['name']
+    ?? ($order['delivery_recipient'] ?? ($_SESSION['user_name'] ?? 'Customer'));
+
 $itemsHtml = '';
 foreach ($items as $it) {
     $img = '';
@@ -202,9 +219,6 @@ $deliveryRecipient = htmlspecialchars($order['delivery_recipient'] ?? ($user['na
 $deliveryAddress   = htmlspecialchars($order['shipping_address'] ?? '', ENT_QUOTES);
 $deliveryPhone     = htmlspecialchars($order['delivery_phone'] ?? '', ENT_QUOTES);
 
-$recipientEmail = $user['email'] ?? ($_SESSION['user_email'] ?? '');
-$recipientName  = $user['name']  ?? ($_SESSION['user_name']  ?? 'Customer');
-
 $toNameHtml        = htmlspecialchars($recipientName, ENT_QUOTES);
 $toEmailHtml       = htmlspecialchars($recipientEmail, ENT_QUOTES);
 $orderNumberHtml   = htmlspecialchars($order_number, ENT_QUOTES);
@@ -280,38 +294,47 @@ $emailBodyFull = '<div style="font-family: system-ui, -apple-system, \'Segoe UI\
 
 $emailSendStatus = 'skipped';
 
-if ($order && !empty($recipientEmail)) {
-    $emailSessionKey = 'email_sent_' . (string)$order['_id'];
-
-    if (!empty($_SESSION[$emailSessionKey])) {
-        $emailSendStatus = 'already';
+if ($order) {
+    if (empty($recipientEmail)) {
+        $emailSendStatus = 'skipped';
+        error_log("Confirmation email skipped for order #{$order_number}: no recipient email on user/session/order");
     } else {
-        try {
-            require_once 'includes/emailjs.php';
+        $emailSessionKey = 'email_sent_' . (string)$order['_id'];
 
-            $mailer = new EmailJsMailer();
-            $sent = $mailer->send([
-                'to_name'      => $recipientName,
-                'to_email'     => $recipientEmail,
-                'email'        => $recipientEmail,
-                'name'         => $recipientName,
-                'order_number' => $order_number,
-                'subject'      => 'Your WittyMart Order #' . $order_number . ' is confirmed',
-                'body'         => $emailBodyFull,
-                'message'      => $emailBodyFull,
-            ]);
+        if (!empty($_SESSION[$emailSessionKey])) {
+            $emailSendStatus = 'already';
+        } else {
+            try {
+                require_once 'includes/emailjs.php';
 
-            if ($sent) {
-                $_SESSION[$emailSessionKey] = true;
-                $emailSendStatus = 'sent';
-                error_log("Confirmation email sent server-side for order #{$order_number} to {$recipientEmail}");
-            } else {
+                $mailer = new EmailJsMailer();
+                $sent = $mailer->send([
+                    // Exact placeholders in your shared EmailJS template:
+                    'to_email'     => $recipientEmail,
+                    'from_name'    => $recipientName,
+                    'subject'      => 'Your WittyMart Order #' . $order_number . ' is confirmed',
+                    'message'      => $emailBodyFull,
+
+                    // Extra aliases for compatibility with other systems/templates:
+                    'to_name'      => $recipientName,
+                    'email'        => $recipientEmail,
+                    'name'         => $recipientName,
+                    'order_number' => $order_number,
+                    'body'         => $emailBodyFull,
+                ]);
+
+                if ($sent) {
+                    $_SESSION[$emailSessionKey] = true;
+                    $emailSendStatus = 'sent';
+                    error_log("Confirmation email sent server-side for order #{$order_number} to {$recipientEmail}");
+                } else {
+                    $emailSendStatus = 'failed';
+                    error_log("Confirmation email FAILED server-side for order #{$order_number} to {$recipientEmail}");
+                }
+            } catch (Throwable $e) {
                 $emailSendStatus = 'failed';
-                error_log("Confirmation email FAILED server-side for order #{$order_number} to {$recipientEmail}");
+                error_log('Server-side EmailJS exception: ' . $e->getMessage());
             }
-        } catch (Throwable $e) {
-            $emailSendStatus = 'failed';
-            error_log('Server-side EmailJS exception: ' . $e->getMessage());
         }
     }
 }
