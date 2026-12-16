@@ -2,16 +2,27 @@
 require_once __DIR__ . '/../includes/config.php';
 requireAdmin();
 
+function env_get($key, $default = '') {
+    $v = getenv($key);
+    if ($v !== false && $v !== '') return $v;
+    if (!empty($_ENV[$key]))    return $_ENV[$key];
+    if (!empty($_SERVER[$key])) return $_SERVER[$key];
+    return $default;
+}
+
 $message     = '';
 $messageType = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (isset($_POST['action'], $_POST['id'])) {
+    if (isset($_POST['action'], $_POST['id']) && $_POST['action'] === 'update_status') {
         $id     = trim($_POST['id']);
         $status = sanitize($_POST['status'] ?? '');
 
         if ($status !== '' && $id !== '') {
             try {
+                $orderBefore = $db->selectCollection('orders')->findOne(['_id' => new MongoDB\BSON\ObjectId($id)]);
+                $oldStatus   = $orderBefore['status'] ?? '';
+
                 $res = $db->selectCollection('orders')->updateOne(
                     ['_id' => new MongoDB\BSON\ObjectId($id)],
                     ['$set' => ['status' => $status, 'updated_at' => new MongoDB\BSON\UTCDateTime()]]
@@ -20,6 +31,89 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     logActivity('update_order', 'Updated order #' . $id . ' status to: ' . $status, $_SESSION['user_id'], $_SESSION['user_name']);
                     $message     = 'Order status updated successfully!';
                     $messageType = 'success';
+
+                    // ---- Notify customer + admin when status actually changed ----
+                    if ($orderBefore && $oldStatus !== $status) {
+                        try {
+                            require_once __DIR__ . '/../includes/emailjs.php';
+
+                            $orderNumber = $orderBefore['order_number'] ?? ('#' . substr($id, -6));
+
+                            // Resolve customer email
+                            $customerEmail = '';
+                            $customerName  = $orderBefore['delivery_recipient'] ?? 'Customer';
+                            if (!empty($orderBefore['user_id'])) {
+                                try {
+                                    $u = $db->selectCollection('users')->findOne(
+                                        ['_id' => new MongoDB\BSON\ObjectId($orderBefore['user_id'])],
+                                        ['projection' => ['name' => 1, 'email' => 1]]
+                                    );
+                                    if ($u) {
+                                        $customerEmail = $u['email'] ?? '';
+                                        $customerName  = $u['name'] ?? $customerName;
+                                    }
+                                } catch (Exception $e) {}
+                            }
+                            if ($customerEmail === '' && !empty($orderBefore['customer_email'])) {
+                                $customerEmail = $orderBefore['customer_email'];
+                            }
+                            if ($customerEmail === '' && !empty($orderBefore['email'])) {
+                                $customerEmail = $orderBefore['email'];
+                            }
+
+                            $adminEmail = env_get('ADMIN_EMAIL', 'wittyhighbrowtechnologies@gmail.com');
+                            $statusLabel = ucwords(str_replace('_', ' ', $status));
+
+                            $plain = [];
+                            $plain[] = "Hi " . $customerName . ",";
+                            $plain[] = "";
+                            $plain[] = "Your WittyMart order #" . $orderNumber . " has been updated.";
+                            $plain[] = "";
+                            $plain[] = "New Status : " . $statusLabel;
+                            $plain[] = "Previous   : " . ucwords(str_replace('_', ' ', $oldStatus ?: 'pending'));
+                            $plain[] = "";
+                            $plain[] = "You can track your order here:";
+                            $plain[] = "https://wittymart.onrender.com/track_order.php?order=" . urlencode($orderNumber);
+                            $plain[] = "";
+                            $plain[] = "Thank you for shopping with WittyMart!";
+                            $plain[] = "Witty Highbrow Technologies";
+                            $plainText = implode("\n", $plain);
+
+                            $mailer = new EmailJsMailer();
+
+                            // Customer notification
+                            if ($customerEmail !== '') {
+                                $mailer->send([
+                                    'to_email'  => $customerEmail,
+                                    'from_name' => 'WittyMart',
+                                    'subject'   => 'Order #' . $orderNumber . ' update: ' . $statusLabel,
+                                    'message'   => $plainText,
+                                    'to_name'   => $customerName,
+                                    'email'     => $customerEmail,
+                                    'name'      => $customerName,
+                                    'body'      => $plainText,
+                                ]);
+                            }
+
+                            // Admin notification
+                            if ($adminEmail !== '') {
+                                $adminText = "[ADMIN NOTICE] Order #{$orderNumber} status changed from '{$oldStatus}' to '{$status}' by {$_SESSION['user_name']}.\n\nCustomer: {$customerName} ({$customerEmail})\nOrder ID: {$id}\n\nView orders: https://wittymart.onrender.com/admin/orders.php?view=" . urlencode($id);
+
+                                $mailer->send([
+                                    'to_email'  => $adminEmail,
+                                    'from_name' => 'WittyMart Admin',
+                                    'subject'   => '[WittyMart Admin] Order #' . $orderNumber . ' → ' . $statusLabel,
+                                    'message'   => $adminText,
+                                    'to_name'   => 'WittyMart Admin',
+                                    'email'     => $adminEmail,
+                                    'name'      => 'WittyMart Admin',
+                                    'body'      => $adminText,
+                                ]);
+                            }
+                        } catch (Throwable $e) {
+                            error_log('Status update email error: ' . $e->getMessage());
+                        }
+                    }
                 } else {
                     $message     = 'Failed to update order status.';
                     $messageType = 'error';
@@ -127,6 +221,7 @@ $page_title = 'Orders';
         .order-details { padding: 10px 0; }
         .order-details p { margin: 5px 0; }
         .order-details hr { margin: 15px 0; border: none; border-top: 1px solid #dee2e6; }
+        .item-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; background: #f5f5f5; border: 1px solid #eee; display: block; }
         .mpesa-code { display: inline-flex; align-items: center; gap: 5px; background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; padding: 3px 10px; border-radius: 6px; font-family: 'Courier New', monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer; transition: all 0.2s; }
         .mpesa-code:hover { background: #c8e6c9; }
         .mpesa-code i { font-size: 10px; opacity: 0.7; }
@@ -162,7 +257,7 @@ $page_title = 'Orders';
         .card-body { padding: 20px; overflow-x: auto; }
         .admin-table { width: 100%; border-collapse: collapse; }
         .admin-table th { background: #f8f9fa; padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6; font-weight: 600; }
-        .admin-table td { padding: 10px; border-bottom: 1px solid #dee2e6; }
+        .admin-table td { padding: 10px; border-bottom: 1px solid #dee2e6; vertical-align: middle; }
         .admin-table tr:hover { background: #f8f9fa; }
         @media (max-width: 768px) {
             .table-toolbar { flex-direction: column; align-items: stretch; }
@@ -310,7 +405,7 @@ $page_title = 'Orders';
     <div id="copyToast" class="copy-toast">Copied to clipboard!</div>
 
     <div id="viewOrderModal" class="modal">
-        <div class="modal-content" style="max-width: 600px;">
+        <div class="modal-content" style="max-width: 650px;">
             <div class="modal-header">
                 <h2><i class="fas fa-eye"></i> Order Details</h2>
                 <span class="close" onclick="closeModal('viewOrderModal')">&times;</span>
@@ -441,6 +536,7 @@ $page_title = 'Orders';
                                 <table class="admin-table">
                                     <thead>
                                         <tr>
+                                            <th>Image</th>
                                             <th>Product</th>
                                             <th>Quantity</th>
                                             <th>Price</th>
@@ -451,17 +547,27 @@ $page_title = 'Orders';
                         `;
                         if (items.length > 0) {
                             items.forEach(item => {
+                                const imgSrc = item.display_image
+                                    || item.image_url
+                                    || (item.image ? '../uploads/products/' + item.image : '../uploads/products/no-image.png');
+
                                 html += `
                                     <tr>
+                                        <td>
+                                            <img src="${escapeHtml(imgSrc)}"
+                                                 alt="${escapeHtml(item.product_name || '')}"
+                                                 class="item-thumb"
+                                                 onerror="this.onerror=null;this.src='../uploads/products/no-image.png';">
+                                        </td>
                                         <td>${escapeHtml(item.product_name || '')}</td>
                                         <td>${item.quantity}</td>
                                         <td>${formatPrice(item.price)}</td>
-                                        <td>${formatPrice(item.quantity * item.price)}</td>
+                                        <td>${formatPrice(item.total != null ? item.total : (item.quantity * item.price))}</td>
                                     </tr>
                                 `;
                             });
                         } else {
-                            html += `<tr><td colspan="4" style="text-align:center; color:#888; padding:15px;"><i class="fas fa-box-open"></i> No items found</td></tr>`;
+                            html += `<tr><td colspan="5" style="text-align:center; color:#888; padding:15px;"><i class="fas fa-box-open"></i> No items found</td></tr>`;
                         }
                         html += `
                                     </tbody>
