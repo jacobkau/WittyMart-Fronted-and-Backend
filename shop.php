@@ -1,16 +1,56 @@
 <?php
 require_once 'includes/config.php';
 
+$search    = trim($_GET['q'] ?? '');
+$filter_cat = trim($_GET['category'] ?? '');
+$sort      = $_GET['sort'] ?? 'newest';
+$page      = max(1, intval($_GET['page'] ?? 1));
+$per_page  = 12;
+$offset    = ($page - 1) * $per_page;
+
+$and = [['$or' => [['status' => 'active'], ['status' => null]]]];
+
+if ($search !== '') {
+    $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
+    $and[] = ['$or' => [
+        ['name'        => $regex],
+        ['description' => $regex],
+        ['sku'         => $regex],
+    ]];
+}
+if ($filter_cat !== '') {
+    $and[] = ['category_id' => (string)$filter_cat];
+}
+
+$filter = ['$and' => $and];
+
+switch ($sort) {
+    case 'oldest':     $sortSpec = ['created_at' => 1];  break;
+    case 'name':       $sortSpec = ['name' => 1];        break;
+    case 'price_low':  $sortSpec = ['price' => 1];       break;
+    case 'price_high': $sortSpec = ['price' => -1];      break;
+    case 'newest':
+    default:           $sortSpec = ['created_at' => -1]; break;
+}
+
+$productsColl = $db->selectCollection('products');
+$total_products = $productsColl->countDocuments($filter);
+$total_pages = max(1, (int)ceil($total_products / $per_page));
+if ($page > $total_pages) { $page = $total_pages; $offset = ($page - 1) * $per_page; }
+
+$catNames = [];
+$catsColl = $db->selectCollection('categories');
+$categories = [];
+$cursorCats = $catsColl->find([], ['sort' => ['name' => 1]]);
+foreach ($cursorCats as $c) {
+    $cid = (string)$c['_id'];
+    $catNames[$cid] = $c['name'] ?? 'Uncategorized';
+    $categories[] = ['id' => $cid, 'name' => $catNames[$cid]];
+}
+
 $products = [];
 try {
-    $cursor = $db->selectCollection('products')->find(
-        ['$or' => [['status' => 'active'], ['status' => null]]],
-        ['sort' => ['created_at' => -1]]
-    );
-
-    $catNames = [];
-    $catsColl = $db->selectCollection('categories');
-
+    $cursor = $productsColl->find($filter, ['sort' => $sortSpec, 'skip' => $offset, 'limit' => $per_page]);
     foreach ($cursor as $p) {
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
@@ -19,16 +59,7 @@ try {
         } else {
             $arr['price'] = (float)($arr['price'] ?? 0);
         }
-
         $cid = (string)($p['category_id'] ?? '');
-        if ($cid !== '' && !isset($catNames[$cid])) {
-            try {
-                $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
-                $catNames[$cid] = $cat['name'] ?? 'Uncategorized';
-            } catch (Exception $e) {
-                $catNames[$cid] = 'Uncategorized';
-            }
-        }
         $arr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
         $products[] = $arr;
     }
@@ -122,6 +153,12 @@ if ($isLoggedIn) {
         .toast.success { background: #28a745; }
         .toast.error   { background: #dc3545; }
         .toast.info    { background: #17a2b8; }
+        .pagination { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 25px 0; flex-wrap: wrap; }
+        .page-link { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 38px; padding: 0 12px; border-radius: 8px; background: #fff; border: 1px solid #ddd; color: #333; text-decoration: none; font-size: 14px; font-weight: 600; transition: all 0.2s ease; }
+        .page-link:hover:not(.disabled):not(.active) { border-color: #05573c; color: #05573c; }
+        .page-link.active { background: #05573c; border-color: #05573c; color: #fff; }
+        .page-link.disabled { opacity: 0.4; pointer-events: none; }
+        .page-info { font-size: 13px; color: #666; margin: 0 8px; }
         @media (max-width: 768px) {
             .products-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 15px; }
             .product-image-container { height: 150px; }
@@ -222,6 +259,35 @@ if ($isLoggedIn) {
                         </div>
                     <?php endforeach; ?>
                 </div>
+
+                <?php if ($total_pages > 1): ?>
+                    <?php
+                    $baseParams = [];
+                    if ($search !== '') $baseParams['q'] = $search;
+                    if ($filter_cat !== '') $baseParams['category'] = $filter_cat;
+                    if ($sort !== 'newest') $baseParams['sort'] = $sort;
+                    ?>
+                    <nav class="pagination" aria-label="Pagination">
+                        <a href="?<?php echo http_build_query(array_merge($baseParams, ['page' => max(1, $page - 1)])); ?>"
+                           class="page-link <?php echo $page <= 1 ? 'disabled' : ''; ?>">
+                            <i class="fas fa-chevron-left"></i>
+                        </a>
+
+                        <?php for ($p = 1; $p <= $total_pages; $p++): ?>
+                            <a href="?<?php echo http_build_query(array_merge($baseParams, ['page' => $p])); ?>"
+                               class="page-link <?php echo $p === $page ? 'active' : ''; ?>">
+                                <?php echo $p; ?>
+                            </a>
+                        <?php endfor; ?>
+
+                        <a href="?<?php echo http_build_query(array_merge($baseParams, ['page' => min($total_pages, $page + 1)])); ?>"
+                           class="page-link <?php echo $page >= $total_pages ? 'disabled' : ''; ?>">
+                            <i class="fas fa-chevron-right"></i>
+                        </a>
+
+                        <span class="page-info">Page <?php echo $page; ?> of <?php echo $total_pages; ?></span>
+                    </nav>
+                <?php endif; ?>
             <?php else: ?>
                 <div class="no-products">
                     <i class="fas fa-box-open"></i>
