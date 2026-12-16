@@ -88,7 +88,6 @@ function ajaxProductToArray($product) {
         } catch (Exception $e) {}
     }
 
-    // Supplier name resolution (matches manage_products.php logic)
     $arr['supplier_display_name'] = null;
     if (!empty($arr['supplier_id'])) {
         global $db;
@@ -127,16 +126,16 @@ try {
 
         case 'get_product_images':
             $id = trim($_GET['id'] ?? '');
-            
-            if (strlen($id) !== 24) { 
-                $response = ['success' => true, 'images' => []]; 
-                break; 
+
+            if (strlen($id) !== 24) {
+                $response = ['success' => true, 'images' => []];
+                break;
             }
 
             $objectId = ajaxSafeObjectId($id);
-            if (!$objectId) { 
-                $response = ['success' => true, 'images' => []]; 
-                break; 
+            if (!$objectId) {
+                $response = ['success' => true, 'images' => []];
+                break;
             }
 
             try {
@@ -148,14 +147,13 @@ try {
                     ['product_id' => (string)$id],
                     ['sort' => ['is_primary' => -1, 'display_order' => 1, '_id' => 1]]
                 );
-                
+
                 foreach ($cursor as $img) {
                     $imgArr = (array)$img;
                     $imgArr['id'] = (string)$img['_id'];
                     $images[] = $imgArr;
                 }
 
-                // Fallback: if no product_images rows exist, pull from the main product doc
                 if (empty($images)) {
                     $p = $productsColl->findOne(['_id' => $objectId]);
                     if ($p) {
@@ -165,7 +163,7 @@ try {
                         } elseif (!empty($p['image'])) {
                             $url = (defined('UPLOAD_URL') ? UPLOAD_URL : '../uploads/products/') . $p['image'];
                         }
-                        
+
                         if ($url) {
                             $images[] = [
                                 'id'              => '0',
@@ -181,7 +179,7 @@ try {
                 $response = ['success' => true, 'images' => $images];
             } catch (Exception $e) {
                 error_log('Get product images error: ' . $e->getMessage());
-                $response = ['success' => true, 'images' => []]; 
+                $response = ['success' => true, 'images' => []];
             }
             break;
 
@@ -232,17 +230,16 @@ try {
             $per_page      = 12;
             $offset        = ($page - 1) * $per_page;
 
+            switch ($sort) {
+                case 'oldest':     $sortSpec = ['created_at' => 1, '_id' => 1]; break;
+                case 'name':       $sortSpec = ['name' => 1, '_id' => 1]; break;
+                case 'price_low':  $sortSpec = ['price' => 1, '_id' => 1]; break;
+                case 'price_high': $sortSpec = ['price' => -1, '_id' => 1]; break;
+                case 'stock_low':  $sortSpec = ['stock' => 1, '_id' => 1]; break;
+                case 'newest':
+                default:           $sortSpec = ['created_at' => -1, '_id' => -1]; break;
+            }
 
-        switch ($sort) {
-    case 'oldest':     $sortSpec = ['created_at' => 1, '_id' => 1]; break;
-    case 'name':       $sortSpec = ['name' => 1, '_id' => 1]; break;
-    case 'price_low':  $sortSpec = ['price' => 1, '_id' => 1]; break;
-    case 'price_high': $sortSpec = ['price' => -1, '_id' => 1]; break;
-    case 'stock_low':  $sortSpec = ['stock' => 1, '_id' => 1]; break;
-    case 'newest':
-    default:           $sortSpec = ['created_at' => -1, '_id' => -1]; break;
-}
-         
             $and = [];
             if ($search !== '') {
                 $regex = new MongoDB\BSON\Regex(preg_quote($search, '/'), 'i');
@@ -294,7 +291,6 @@ try {
                     }
                     if ($cid !== '') $pArr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
 
-                    // Supplier display name resolution (matches server-side)
                     $sid = (string)($pArr['supplier_id'] ?? '');
                     if ($sid !== '' && !isset($supNames[$sid])) {
                         try {
@@ -465,6 +461,9 @@ try {
             }
             break;
 
+        /* ============================================================
+           get_order — now includes product image + image_url per item
+           ============================================================ */
         case 'get_order':
             $id = trim($_GET['id'] ?? '');
             $objectId = ajaxSafeObjectId($id);
@@ -476,22 +475,66 @@ try {
                     $orderArr = (array)$order;
                     $orderArr['id'] = (string)$order['_id'];
 
+                    if (isset($orderArr['total']) && $orderArr['total'] instanceof MongoDB\BSON\Decimal128) {
+                        $orderArr['total'] = (float)$orderArr['total']->__toString();
+                    }
+
                     $orderArr['customer_name'] = '';
                     if (!empty($order['user_id'])) {
                         try {
                             $customer = $db->selectCollection('users')->findOne(
                                 ['_id' => new MongoDB\BSON\ObjectId($order['user_id'])],
-                                ['projection' => ['name' => 1]]
+                                ['projection' => ['name' => 1, 'email' => 1]]
                             );
-                            if ($customer) $orderArr['customer_name'] = $customer['name'] ?? '';
+                            if ($customer) {
+                                $orderArr['customer_name']  = $customer['name'] ?? '';
+                                $orderArr['customer_email'] = $customer['email'] ?? '';
+                            }
                         } catch (Exception $e) {}
                     }
 
                     $items = [];
+                    $productsColl = $db->selectCollection('products');
                     $cursor = $db->selectCollection('order_items')->find(['order_id' => (string)$order['_id']]);
                     foreach ($cursor as $it) {
                         $itArr = (array)$it;
                         $itArr['id'] = (string)$it['_id'];
+
+                        if (isset($itArr['price']) && $itArr['price'] instanceof MongoDB\BSON\Decimal128) {
+                            $itArr['price'] = (float)$itArr['price']->__toString();
+                        }
+                        if (isset($itArr['total']) && $itArr['total'] instanceof MongoDB\BSON\Decimal128) {
+                            $itArr['total'] = (float)$itArr['total']->__toString();
+                        }
+
+                        // Enrich with product image
+                        $itArr['image']     = null;
+                        $itArr['image_url'] = null;
+                        if (!empty($it['product_id'])) {
+                            try {
+                                $p = $productsColl->findOne(
+                                    ['_id' => new MongoDB\BSON\ObjectId($it['product_id'])],
+                                    ['projection' => ['image' => 1, 'image_url' => 1, 'name' => 1]]
+                                );
+                                if ($p) {
+                                    $itArr['image']     = $p['image'] ?? null;
+                                    $itArr['image_url'] = $p['image_url'] ?? null;
+                                    if (empty($itArr['product_name'])) {
+                                        $itArr['product_name'] = $p['name'] ?? '';
+                                    }
+                                }
+                            } catch (Exception $e) {}
+                        }
+
+                        // Compute a displayable URL for the browser
+                        if (!empty($itArr['image_url'])) {
+                            $itArr['display_image'] = $itArr['image_url'];
+                        } elseif (!empty($itArr['image'])) {
+                            $itArr['display_image'] = '../uploads/products/' . ltrim($itArr['image'], '/');
+                        } else {
+                            $itArr['display_image'] = '../uploads/products/no-image.png';
+                        }
+
                         $items[] = $itArr;
                     }
 
