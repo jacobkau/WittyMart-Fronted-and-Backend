@@ -910,11 +910,19 @@ $page_title = 'Cart';
         let currentTransport = <?php echo (float)$transportFee; ?>;
 
         function refreshTotals() {
-            document.getElementById('cart-total').textContent = subtotal.toLocaleString();
+            const totalEl = document.getElementById('cart-total');
+            if (!totalEl) return; // cart is empty — summary block not rendered
+
+            totalEl.textContent = subtotal.toLocaleString();
+
             const afterDisc = Math.max(0, subtotal - currentDiscount);
+
             const tEl = document.getElementById('cart-transport');
             if (tEl) tEl.textContent = currentTransport.toLocaleString();
-            document.getElementById('cart-grand-total').textContent = (afterDisc + currentTransport).toLocaleString();
+
+            const grandEl = document.getElementById('cart-grand-total');
+            if (grandEl) grandEl.textContent = (afterDisc + currentTransport).toLocaleString();
+
             const dEl = document.getElementById('cart-discount');
             if (dEl) dEl.textContent = currentDiscount.toLocaleString();
         }
@@ -1169,7 +1177,9 @@ $page_title = 'Cart';
             }
         });
 
-        refreshTotals();
+        if (document.getElementById('cart-total')) {
+            refreshTotals();
+        }
     </script>
 </body>
 </html>
