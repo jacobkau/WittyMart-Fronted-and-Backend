@@ -32,11 +32,9 @@ try {
     foreach ($cursor as $p) {
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
-        if ($arr['price'] instanceof MongoDB\BSON\Decimal128) {
-            $arr['price'] = (float)$arr['price']->__toString();
-        } else {
-            $arr['price'] = (float)($arr['price'] ?? 0);
-        }
+        $arr['price'] = $arr['price'] instanceof MongoDB\BSON\Decimal128
+            ? (float)$arr['price']->__toString()
+            : (float)($arr['price'] ?? 0);
 
         $cid = (string)($p['category_id'] ?? '');
         if ($cid !== '' && !isset($catNames[$cid])) {
@@ -144,12 +142,12 @@ function buildShopQuery($overrides = []) {
         .no-products { text-align: center; padding: 60px 20px; color: #888; }
         .no-products i { font-size: 60px; display: block; margin-bottom: 20px; opacity: 0.3; }
         .no-products h3 { font-size: 24px; margin-bottom: 10px; color: #555; }
-        .pagination { display:flex; justify-content:center; align-items:center; gap:4px; flex-wrap:wrap; margin: 30px 0 20px; }
-        .page-link { display:inline-flex; align-items:center; justify-content:center; min-width:38px; height:38px; padding:0 10px; border-radius:8px; background:#fff; border:1px solid #e0e0e0; color:#555; text-decoration:none; font-size:14px; font-weight:600; transition:all .15s ease; }
-        .page-link:hover { background:#e8f5f0; border-color:#05573c; color:#05573c; }
-        .page-link.active { background:#05573c; border-color:#05573c; color:#fff; }
-        .page-link.disabled { opacity:.4; pointer-events:none; }
-        .page-ellipsis { display:inline-flex; align-items:center; justify-content:center; min-width:38px; height:38px; color:#999; font-weight:600; }
+        .pagination { display: flex; justify-content: center; align-items: center; gap: 4px; flex-wrap: wrap; margin: 30px 0 20px; }
+        .page-link { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 38px; padding: 0 10px; border-radius: 8px; background: #fff; border: 1px solid #e0e0e0; color: #555; text-decoration: none; font-size: 14px; font-weight: 600; transition: all .15s ease; }
+        .page-link:hover { background: #e8f5f0; border-color: #05573c; color: #05573c; }
+        .page-link.active { background: #05573c; border-color: #05573c; color: #fff; }
+        .page-link.disabled { opacity: .4; pointer-events: none; }
+        .page-ellipsis { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 38px; color: #999; font-weight: 600; }
         .toast { position: fixed; bottom: 20px; right: 20px; padding: 15px 25px; border-radius: 8px; color: #fff; font-weight: 600; z-index: 9999; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
         .toast.show { transform: translateY(0); opacity: 1; }
         .toast.success { background: #28a745; }
