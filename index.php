@@ -9,7 +9,6 @@ if (!isset($db)) {
 $isLoggedIn = isset($_SESSION['user_id']);
 $userName   = $_SESSION['user_name'] ?? '';
 
-
 $slider_images = [];
 try {
     $cursor = $db->selectCollection('slider_images')->find(
@@ -120,6 +119,13 @@ foreach ($categories as $category) {
         $categoriesWithProducts[] = $category;
     }
 }
+
+$cat_page = max(1, intval($_GET['cat_page'] ?? 1));
+$cats_per_page = 4;
+$total_cat_pages = max(1, (int)ceil(count($categoriesWithProducts) / $cats_per_page));
+if ($cat_page > $total_cat_pages) $cat_page = $total_cat_pages;
+$cat_offset = ($cat_page - 1) * $cats_per_page;
+$paginatedCategories = array_slice($categoriesWithProducts, $cat_offset, $cats_per_page);
 
 foreach ($featured_products as &$fp) {
     if (!isset($fp['id'])) $fp['id'] = (string)$fp['_id'];
@@ -684,6 +690,54 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
 
         .linkerbtn:hover {
             background: #03402c;
+        }
+
+        .cat-pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 8px;
+            margin: 30px 0 40px;
+            flex-wrap: wrap;
+        }
+
+        .cat-page-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 40px;
+            height: 40px;
+            padding: 0 14px;
+            border-radius: 8px;
+            background: #fff;
+            border: 1px solid #ddd;
+            color: #333;
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.2s ease;
+        }
+
+        .cat-page-link:hover:not(.disabled):not(.active) {
+            border-color: #05573c;
+            color: #05573c;
+        }
+
+        .cat-page-link.active {
+            background: #05573c;
+            border-color: #05573c;
+            color: #fff;
+        }
+
+        .cat-page-link.disabled {
+            opacity: 0.4;
+            pointer-events: none;
+        }
+
+        .cat-page-info {
+            font-size: 13px;
+            color: #666;
+            margin: 0 10px;
         }
 
         .no-categories-message {
@@ -1255,8 +1309,8 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
         <section>
             <h2>Shop by <span>Categories</span></h2>
 
-            <?php if (!empty($categoriesWithProducts)): ?>
-                <?php foreach ($categoriesWithProducts as $category): ?>
+            <?php if (!empty($paginatedCategories)): ?>
+                <?php foreach ($paginatedCategories as $category): ?>
                     <?php
                     $products = $categoryProducts[$category['id']] ?? [];
                     $category_slug = strtolower(str_replace(' ', '-', $category['name']));
@@ -1284,6 +1338,32 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
                         <hr class="divider">
                     </div>
                 <?php endforeach; ?>
+
+                <?php if ($total_cat_pages > 1): ?>
+                    <nav class="cat-pagination" aria-label="Category pagination">
+                        <a href="?cat_page=<?php echo max(1, $cat_page - 1); ?>#categories-top"
+                           class="cat-page-link <?php echo $cat_page <= 1 ? 'disabled' : ''; ?>">
+                            <i class="fas fa-chevron-left"></i> Prev
+                        </a>
+
+                        <?php for ($p = 1; $p <= $total_cat_pages; $p++): ?>
+                            <a href="?cat_page=<?php echo $p; ?>#categories-top"
+                               class="cat-page-link <?php echo $p === $cat_page ? 'active' : ''; ?>">
+                                <?php echo $p; ?>
+                            </a>
+                        <?php endfor; ?>
+
+                        <a href="?cat_page=<?php echo min($total_cat_pages, $cat_page + 1); ?>#categories-top"
+                           class="cat-page-link <?php echo $cat_page >= $total_cat_pages ? 'disabled' : ''; ?>">
+                            Next <i class="fas fa-chevron-right"></i>
+                        </a>
+
+                        <span class="cat-page-info">
+                            Page <?php echo $cat_page; ?> of <?php echo $total_cat_pages; ?>
+                        </span>
+                    </nav>
+                <?php endif; ?>
+
             <?php else: ?>
                 <div class="no-categories-message">
                     <i class="fas fa-folder-open"></i>
