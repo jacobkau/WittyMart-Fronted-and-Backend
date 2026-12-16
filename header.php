@@ -478,13 +478,27 @@ if ($isLoggedIn) {
                         .then(response => response.json())
                         .then(data => {
                             if (data.success && data.products && data.products.length > 0) {
+                                const esc = s => String(s).replace(/[&<>"']/g, c => ({
+                                    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+                                }[c]));
+                                const formatPrice = price => {
+                                    let n;
+                                    if (price && typeof price === 'object') {
+                                        n = parseFloat(price.$numberDecimal ?? price.$numberDouble ?? price.$numberLong ?? 0);
+                                    } else {
+                                        n = parseFloat(price);
+                                    }
+                                    if (!isFinite(n)) n = 0;
+                                    return 'Ksh ' + n.toFixed(2);
+                                };
+
                                 let html = '';
                                 data.products.forEach(product => {
-                                    const price = 'Ksh ' + parseFloat(product.price).toFixed(2);
+                                    const price = formatPrice(product.price);
                                     html += `
-                                        <a href="product.php?id=${product.id}" class="suggestion-item" data-product-id="${product.id}">
+                                        <a href="product.php?id=${esc(product.id)}" class="suggestion-item" data-product-id="${esc(product.id)}">
                                             <i class="fas fa-search"></i>
-                                            <span class="product-name">${product.name}</span>
+                                            <span class="product-name">${esc(product.name)}</span>
                                             <span class="product-price">${price}</span>
                                         </a>
                                     `;
