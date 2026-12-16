@@ -125,51 +125,10 @@ if (!empty($user['email'])) {
 $recipientName = $user['name']
     ?? ($order['delivery_recipient'] ?? ($_SESSION['user_name'] ?? 'Customer'));
 
-$itemsHtml = '';
-foreach ($items as $it) {
-    $img = '';
-    if (!empty($it['image_url']) && preg_match('#^https?://#i', $it['image_url'])) {
-        if (strpos($it['image_url'], '/upload/') !== false && strpos($it['image_url'], 'w_128') === false) {
-            $img = preg_replace('#/upload/#', '/upload/w_128,h_128,c_fill,q_auto,f_auto/', $it['image_url'], 1);
-        } else {
-            $img = $it['image_url'];
-        }
-    } elseif (!empty($it['image'])) {
-        $img = rtrim($siteUrl, '/') . '/uploads/products/' . ltrim($it['image'], '/');
-    } else {
-        $img = rtrim($siteUrl, '/') . '/uploads/products/no-image.png';
-    }
-
-    $itemsHtml .= '<table role="presentation" cellpadding="0" cellspacing="0" style="width: 100%; border-collapse: collapse; margin-top: 4px;">'
-              .    '<tr style="vertical-align: top;">'
-              .      '<td style="padding: 16px 8px 8px 4px; width: 76px;">'
-              .        '<img src="' . htmlspecialchars($img, ENT_QUOTES) . '" alt="' . htmlspecialchars($it['product_name'] ?? '', ENT_QUOTES) . '" width="64" height="64" style="height: 64px; width: 64px; object-fit: cover; border-radius: 8px; background: #f5f5f5; display: block; border: 0;">'
-              .      '</td>'
-              .      '<td style="padding: 16px 8px 8px 8px; width: 100%;">'
-              .        '<div style="font-weight: 600; color: #222;">' . htmlspecialchars($it['product_name'] ?? '') . '</div>'
-              .        '<div style="font-size: 13px; color: #888; padding-top: 4px;">QTY: ' . (int)($it['quantity'] ?? 0) . ' &nbsp;·&nbsp; Ksh ' . number_format((float)($it['price'] ?? 0), 0) . ' each</div>'
-              .      '</td>'
-              .      '<td style="padding: 16px 4px 8px 0; white-space: nowrap; text-align: right; font-weight: 700; color: #05573c;">'
-              .        'Ksh ' . number_format((float)($it['total'] ?? 0), 0)
-              .      '</td>'
-              .    '</tr>'
-              .  '</table>'
-              .  '<div style="border-bottom: 1px solid #f0f0f0;"></div>';
-}
-
 $subtotal = 0;
 foreach ($items as $it) $subtotal += (float)($it['total'] ?? 0);
 
 $discount  = (float)($order['coupon_discount'] ?? 0);
-$couponRow = '';
-if ($discount > 0) {
-    $code = $order['coupon_code'] ?? '';
-    $couponRow = '<tr>'
-               .   '<td style="width: 60%;"></td>'
-               .   '<td style="color: #16a34a; font-weight: 600;">Coupon ' . htmlspecialchars($code, ENT_QUOTES) . '</td>'
-               .   '<td style="padding: 8px; white-space: nowrap; color: #16a34a; font-weight: 600;">-Ksh ' . number_format($discount, 0) . '</td>'
-               . '</tr>';
-}
 
 $orderDate = '';
 if ($order && !empty($order['created_at'])) {
@@ -215,82 +174,63 @@ $shippingFeeFmt = number_format((float)($order['shipping_fee'] ?? 0), 0);
 $subtotalFmt    = number_format($subtotal, 0);
 $orderTotalFmt  = $order ? number_format((float)($order['total'] ?? 0), 0) : '0';
 
-$deliveryRecipient = htmlspecialchars($order['delivery_recipient'] ?? ($user['name'] ?? ''), ENT_QUOTES);
-$deliveryAddress   = htmlspecialchars($order['shipping_address'] ?? '', ENT_QUOTES);
-$deliveryPhone     = htmlspecialchars($order['delivery_phone'] ?? '', ENT_QUOTES);
+/* ============================================================
+   PLAIN-TEXT EMAIL BODY
+   (EmailJS template uses {{message}} which escapes HTML,
+    so send formatted plain text instead of raw HTML tags)
+   ============================================================ */
+$lines = [];
+$lines[] = "Hi " . $recipientName . ",";
+$lines[] = "";
+$lines[] = "Thank you for your order with WittyMart! We have received your order and are preparing it for delivery.";
+$lines[] = "";
+$lines[] = "ORDER DETAILS";
+$lines[] = "----------------------------------------";
+$lines[] = "Order Number : #" . $order_number;
+if ($orderDate !== '') {
+    $lines[] = "Order Date   : " . $orderDate;
+}
+$lines[] = "";
+$lines[] = "ITEMS";
+$lines[] = "----------------------------------------";
+foreach ($items as $it) {
+    $name = $it['product_name'] ?? 'Item';
+    $qty  = (int)($it['quantity'] ?? 0);
+    $unit = number_format((float)($it['price'] ?? 0), 0);
+    $tot  = number_format((float)($it['total'] ?? 0), 0);
+    $lines[] = $name;
+    $lines[] = "   " . $qty . " x Ksh " . $unit . " = Ksh " . $tot;
+}
+$lines[] = "----------------------------------------";
+$lines[] = "Subtotal     : Ksh " . $subtotalFmt;
+if ($discount > 0) {
+    $lines[] = "Coupon (" . ($order['coupon_code'] ?? '') . ") : -Ksh " . number_format($discount, 0);
+}
+$lines[] = "Transport    : Ksh " . $shippingFeeFmt;
+$lines[] = "TOTAL        : Ksh " . $orderTotalFmt;
+$lines[] = "";
+$lines[] = "DELIVERY DETAILS";
+$lines[] = "----------------------------------------";
+$lines[] = "Recipient    : " . ($order['delivery_recipient'] ?? $recipientName);
+$lines[] = "Address      : " . ($order['shipping_address'] ?? '');
+$lines[] = "Phone        : " . ($order['delivery_phone'] ?? '');
+$lines[] = "";
+$lines[] = "PAYMENT";
+$lines[] = "----------------------------------------";
+$lines[] = $paymentTitle;
+$lines[] = $paymentMessage;
+$lines[] = "";
+$lines[] = "Track / view your order:";
+$lines[] = $orderUrl;
+$lines[] = "";
+$lines[] = "Continue shopping:";
+$lines[] = $shopUrl;
+$lines[] = "";
+$lines[] = "Thank you for shopping with WittyMart!";
+$lines[] = "Witty Highbrow Technologies";
+$lines[] = "wittyhighbrowtechnologies@gmail.com";
 
-$toNameHtml        = htmlspecialchars($recipientName, ENT_QUOTES);
-$toEmailHtml       = htmlspecialchars($recipientEmail, ENT_QUOTES);
-$orderNumberHtml   = htmlspecialchars($order_number, ENT_QUOTES);
-$orderDateHtml     = htmlspecialchars($orderDate, ENT_QUOTES);
-$paymentTitleHtml  = htmlspecialchars($paymentTitle, ENT_QUOTES);
-$paymentMsgHtml    = htmlspecialchars($paymentMessage, ENT_QUOTES);
-$orderUrlHtml      = htmlspecialchars($orderUrl, ENT_QUOTES);
-$shopUrlHtml       = htmlspecialchars($shopUrl, ENT_QUOTES);
-
-$emailBody  = '';
-$emailBody .= '<div style="border-top: 6px solid #05573c; padding: 16px;">'
-          .     '<a style="text-decoration: none; outline: none; margin-right: 8px; vertical-align: middle;" href="' . $shopUrlHtml . '" target="_blank">'
-          .       '<span style="display: inline-block; height: 32px; width: 32px; line-height: 32px; text-align: center; background: #05573c; color: #fff; border-radius: 8px; font-weight: 800; vertical-align: middle; font-size: 16px;">W</span>'
-          .     '</a>'
-          .     '<span style="font-size: 16px; vertical-align: middle; border-left: 1px solid #333; padding-left: 8px;">'
-          .       '<strong>Thank You for Your Order</strong>'
-          .     '</span>'
-          .   '</div>';
-
-$emailBody .= '<div style="padding: 0 16px;">'
-          .     '<p style="margin: 8px 0 4px;">Hi ' . $toNameHtml . ',</p>'
-          .     '<p style="margin: 0 0 16px; color: #555;">We\'ve received your order and are preparing it for delivery. We\'ll send you tracking information when it ships.</p>'
-          .     '<div style="text-align: left; font-size: 14px; padding: 12px 14px; background: #f0faf5; border-left: 4px solid #05573c; border-radius: 6px; margin-bottom: 20px;">'
-          .       '<strong>Order #&nbsp;' . $orderNumberHtml . '</strong><br>'
-          .       '<span style="color: #666; font-size: 13px;">Placed on ' . $orderDateHtml . '</span>'
-          .     '</div>'
-          .     $itemsHtml
-          .     '<div style="padding: 16px 0;"><div style="border-top: 2px solid #333;"></div></div>'
-          .     '<table style="border-collapse: collapse; width: 100%; text-align: right; font-size: 14px;">'
-          .       '<tr><td style="width: 60%;"></td><td style="color: #555;">Subtotal</td><td style="padding: 8px; white-space: nowrap;">Ksh ' . $subtotalFmt . '</td></tr>'
-          .       $couponRow
-          .       '<tr><td style="width: 60%;"></td><td style="color: #555;">Transport</td><td style="padding: 8px; white-space: nowrap;">Ksh ' . $shippingFeeFmt . '</td></tr>'
-          .       '<tr>'
-          .         '<td style="width: 60%;"></td>'
-          .         '<td style="border-top: 2px solid #333; padding-top: 12px;"><strong style="white-space: nowrap; color: #05573c;">Order Total</strong></td>'
-          .         '<td style="padding: 16px 8px 8px 8px; border-top: 2px solid #333; white-space: nowrap;"><strong style="color: #05573c; font-size: 16px;">Ksh ' . $orderTotalFmt . '</strong></td>'
-          .       '</tr>'
-          .     '</table>'
-          .     '<div style="margin-top: 24px; padding: 16px 18px; background: #f8f9fa; border-radius: 10px; text-align: left;">'
-          .       '<div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888; font-weight: 700; margin-bottom: 10px;">Delivery Details</div>'
-          .       '<div style="font-size: 14px; line-height: 1.6; color: #333;">'
-          .         '<strong>' . $deliveryRecipient . '</strong><br>'
-          .         '<span style="color: #666;">' . $deliveryAddress . '</span><br>'
-          .         '<span style="color: #666;">' . $deliveryPhone . '</span>'
-          .       '</div>'
-          .     '</div>'
-          .     '<div style="margin-top: 16px; padding: 14px 16px; background: #d4edda; border-left: 4px solid #28a745; border-radius: 8px; text-align: left; color: #155724;">'
-          .       '<strong style="display: block; margin-bottom: 4px;">' . $paymentTitleHtml . '</strong>'
-          .       '<span style="font-size: 13px;">' . $paymentMsgHtml . '</span>'
-          .     '</div>'
-          .     '<div style="text-align: center; margin: 28px 0 20px;">'
-          .       '<a href="' . $orderUrlHtml . '" target="_blank" style="display: inline-block; padding: 12px 28px; background: #05573c; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 700; font-size: 14px; margin: 0 4px 8px 4px;">View Your Order</a>'
-          .       '<a href="' . $shopUrlHtml . '" target="_blank" style="display: inline-block; padding: 12px 28px; background: #ffffff; color: #05573c; text-decoration: none; border-radius: 8px; font-weight: 700; font-size: 14px; border: 2px solid #05573c; margin: 0 4px 8px 4px;">Continue Shopping</a>'
-          .     '</div>'
-          .   '</div>';
-
-$emailBody .= '<div style="border-top: 1px solid #e5e7eb; padding: 18px 16px; text-align: center; color: #999; font-size: 12px; line-height: 1.7;">'
-          .     '<strong style="color: #05573c; display: block; font-size: 13px; margin-bottom: 6px;">Thank you for shopping with WittyMart!</strong>'
-          .     'The email was sent to <strong style="color: #666;">' . $toEmailHtml . '</strong><br>'
-          .     'You received this email because you placed an order with us.<br>'
-          .     '<span style="display: inline-block; margin-top: 8px;">'
-          .       '<a href="mailto:wittyhighbrowtechnologies@gmail.com" style="color: #05573c; text-decoration: none;">wittyhighbrowtechnologies@gmail.com</a>'
-          .       ' &nbsp;·&nbsp; '
-          .       '<a href="' . $shopUrlHtml . '" style="color: #05573c; text-decoration: none;">wittymart.onrender.com</a>'
-          .     '</span>'
-          .   '</div>';
-
-$emailBodyFull = '<div style="font-family: system-ui, -apple-system, \'Segoe UI\', Roboto, Arial, sans-serif; font-size: 14px; color: #333; padding: 14px 8px; background-color: #f5f5f5;">'
-               .   '<div style="max-width: 600px; margin: auto; background-color: #ffffff;">'
-               .     $emailBody
-               .   '</div>'
-               . '</div>';
+$emailBodyFull = implode("\n", $lines);
 
 $emailSendStatus = 'skipped';
 
