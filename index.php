@@ -128,7 +128,9 @@ $cat_offset = ($cat_page - 1) * $cats_per_page;
 $paginatedCategories = array_slice($categoriesWithProducts, $cat_offset, $cats_per_page);
 
 foreach ($featured_products as &$fp) {
-    if (!isset($fp['id'])) $fp['id'] = (string)$fp['_id'];
+    if (isset($fp['_id'])) {
+        $fp['id'] = (string)$fp['_id'];
+    }
     $fp['price'] = mongoPrice($fp['price'] ?? 0);
     $cid = (string)($fp['category_id'] ?? '');
     $fp['category_name'] = $categoryNameById[$cid] ?? 'Uncategorized';
@@ -228,9 +230,33 @@ function renderStars($rating) {
     }
     return $html;
 }
-
 function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant = 'featured') {
-    $pid = $product['id'];
+    // Prefer the real Mongo _id; fall back to id only if _id is absent
+    $pid = '';
+    if (isset($product['_id'])) {
+        $pid = (string)$product['_id'];
+    } elseif (!empty($product['id'])) {
+        $pid = (string)$product['id'];
+    }
+    $pid = trim($pid);
+
+    // Safety: if _id came through as an array/object (e.g. ['$oid' => '...'])
+    if (!preg_match('/^[a-f0-9]{24}$/i', $pid)) {
+        $raw = $product['_id'] ?? $product['id'] ?? null;
+        if (is_array($raw) && isset($raw['$oid'])) {
+            $pid = trim((string)$raw['$oid']);
+        } elseif (is_object($raw) && isset($raw->{'$oid'})) {
+            $pid = trim((string)$raw->{'$oid'});
+        } elseif ($raw instanceof MongoDB\BSON\ObjectId) {
+            $pid = $raw->__toString();
+        }
+    }
+
+    if ($pid === '') {
+        // Invalid product — don't render a broken Add to Cart button
+        return;
+    }
+
     $in_wishlist = in_array($pid, $wishlistIds);
     $cart_qty = intval($cartQuantities[$pid] ?? 0);
     $in_cart = $cart_qty > 0;
@@ -316,6 +342,7 @@ function renderHomeProductCard($product, $wishlistIds, $cartQuantities, $variant
     </div>
     <?php
 }
+
 ?>
 <!DOCTYPE html>
 <html lang="en">
