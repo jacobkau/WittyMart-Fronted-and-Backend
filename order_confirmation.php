@@ -271,6 +271,29 @@ if ($order) {
                     $emailSendStatus = 'failed';
                     error_log("Confirmation email FAILED server-side for order #{$order_number} to {$recipientEmail}");
                 }
+
+                // ---- Always notify the system admin of the new order ----
+                $adminEmail = env_get('ADMIN_EMAIL', 'wittyhighbrowtechnologies@gmail.com');
+                if ($adminEmail !== '') {
+                    $adminMessage = "NEW ORDER RECEIVED\n\n"
+                        . "Order #: {$order_number}\n"
+                        . "Customer: {$recipientName} ({$recipientEmail})\n"
+                        . "Total: Ksh {$orderTotalFmt}\n"
+                        . "Payment: " . strtoupper($order['payment_method'] ?? '') . " / " . strtoupper($order['payment_status'] ?? '') . "\n"
+                        . "Date: {$orderDate}\n\n"
+                        . "View in admin: https://wittymart.onrender.com/admin/orders.php?view=" . urlencode((string)$order['_id']);
+
+                    $mailer->send([
+                        'to_email'  => $adminEmail,
+                        'from_name' => 'WittyMart System',
+                        'subject'   => '[New Order] #' . $order_number . ' — Ksh ' . $orderTotalFmt,
+                        'message'   => $adminMessage,
+                        'to_name'   => 'WittyMart Admin',
+                        'email'     => $adminEmail,
+                        'name'      => 'WittyMart Admin',
+                        'body'      => $adminMessage,
+                    ]);
+                }
             } catch (Throwable $e) {
                 $emailSendStatus = 'failed';
                 error_log('Server-side EmailJS exception: ' . $e->getMessage());
