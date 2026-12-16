@@ -1,6 +1,42 @@
 <?php
 require_once 'includes/config.php';
 
+// ===== DEBUG BLOCK — REMOVE AFTER DIAGNOSIS =====
+echo '<pre style="background:#111;color:#0f0;padding:15px;font-size:13px;z-index:99999;position:relative;white-space:pre-wrap">';
+echo "=== SHOP.PHP DEBUG ===\n";
+echo "db isset: " . (isset($db) ? 'YES' : 'NO') . "\n";
+if (isset($db)) {
+    echo "db class: " . get_class($db) . "\n";
+    try {
+        $c = $db->selectCollection('products');
+        echo "collection class: " . get_class($c) . "\n";
+        echo "has countDocuments: " . (method_exists($c, 'countDocuments') ? 'YES' : 'NO') . "\n";
+        echo "has count: " . (method_exists($c, 'count') ? 'YES' : 'NO') . "\n";
+        $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
+        if (method_exists($c, 'countDocuments')) {
+            $n = $c->countDocuments($filter);
+            echo "countDocuments result: " . var_export($n, true) . "\n";
+        } elseif (method_exists($c, 'count')) {
+            $n = $c->count($filter);
+            echo "count result: " . var_export($n, true) . "\n";
+        } else {
+            echo "NO COUNT METHOD AVAILABLE\n";
+        }
+    } catch (Throwable $e) {
+        echo "DB ERROR: " . $e->getMessage() . "\n";
+        echo "TRACE: " . $e->getTraceAsString() . "\n";
+    }
+}
+echo "GET page: " . var_export($_GET['page'] ?? null, true) . "\n";
+echo "GET cat_page: " . var_export($_GET['cat_page'] ?? null, true) . "\n";
+echo "SCRIPT_NAME: " . ($_SERVER['SCRIPT_NAME'] ?? '') . "\n";
+echo "REQUEST_URI: " . ($_SERVER['REQUEST_URI'] ?? '') . "\n";
+echo '</pre>';
+// ===== END DEBUG BLOCK =====
+
+
+
+
 $isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
 
 $perPage = 12;
@@ -288,7 +324,17 @@ if ($isLoggedIn) {
             <?php endif; ?>
         </section>
     </main>
-
+<?php
+echo '<pre style="background:#111;color:#0f0;padding:15px;font-size:13px;z-index:99999;position:relative;white-space:pre-wrap">';
+echo "=== BEFORE FOOTER ===\n";
+echo "\$total      = " . var_export($total ?? 'UNDEFINED', true) . "\n";
+echo "\$totalPages = " . var_export($totalPages ?? 'UNDEFINED', true) . "\n";
+echo "\$page       = " . var_export($page ?? 'UNDEFINED', true) . "\n";
+echo "\$perPage    = " . var_export($perPage ?? 'UNDEFINED', true) . "\n";
+echo "products count = " . count($products ?? []) . "\n";
+echo "would show nav = " . ((($totalPages ?? 1) > 1) ? 'YES' : 'NO') . "\n";
+echo '</pre>';
+?>
     <?php include "footer.php"; ?>
 
     <script>
