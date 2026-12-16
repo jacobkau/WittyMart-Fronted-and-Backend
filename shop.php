@@ -1,6 +1,8 @@
 <?php
 require_once 'includes/config.php';
 
+$isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
+
 $perPage = 12;
 $page    = max(1, intval($_GET['page'] ?? 1));
 $skip    = ($page - 1) * $perPage;
@@ -9,13 +11,13 @@ $products   = [];
 $total      = 0;
 $totalPages = 1;
 
-$filter = ['$or' => [['status' => 'active'], ['status' => null]]];
-
 try {
     $productsColl = $db->selectCollection('products');
+    $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
 
-    $total      = (int)$productsColl->countDocuments($filter);
+    $total      = (int)$productsColl->count($filter);
     $totalPages = max(1, (int)ceil($total / $perPage));
+
     if ($page > $totalPages) {
         $page = $totalPages;
         $skip = ($page - 1) * $perPage;
@@ -33,6 +35,7 @@ try {
     foreach ($cursor as $p) {
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
+
         if ($arr['price'] instanceof MongoDB\BSON\Decimal128) {
             $arr['price'] = (float)$arr['price']->__toString();
         } else {
@@ -58,8 +61,6 @@ try {
     $totalPages = 1;
     $page       = 1;
 }
-
-$isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
 
 $wishlistIds = [];
 if ($isLoggedIn) {
@@ -87,12 +88,6 @@ if ($isLoggedIn) {
         $cartQuantities = [];
     }
 }
-
-function pageUrl($pageNum) {
-    $params = $_GET;
-    $params['page'] = $pageNum;
-    return '?' . http_build_query($params);
-}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -100,6 +95,7 @@ function pageUrl($pageNum) {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Shop - WittyMart</title>
+    <link rel="stylesheet" href="style.css">
     <link rel="icon" type="image/png" href="images/logo.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
@@ -145,13 +141,12 @@ function pageUrl($pageNum) {
         .no-products i { font-size: 60px; display: block; margin-bottom: 20px; opacity: 0.3; }
         .no-products h3 { font-size: 24px; margin-bottom: 10px; color: #555; }
 
-        /* Pagination */
-        .pagination { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 30px 0 10px; flex-wrap: wrap; }
-        .pagination .page-btn { padding: 8px 14px; border-radius: 6px; background: #fff; border: 1px solid #ddd; color: #05573c; text-decoration: none; font-weight: 600; font-size: 14px; transition: all 0.2s ease; min-width: 38px; text-align: center; }
-        .pagination .page-btn:hover { background: #e8f5f0; border-color: #05573c; }
-        .pagination .page-btn.active { background: #05573c; color: #fff; border-color: #05573c; cursor: default; }
-        .pagination .page-btn.disabled { color: #bbb; border-color: #eee; pointer-events: none; background: #fafafa; }
-        .pagination .page-info { font-size: 13px; color: #666; margin: 0 8px; }
+        .cat-pagination { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 30px 0 40px; flex-wrap: wrap; }
+        .cat-page-link { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; height: 40px; padding: 0 14px; border-radius: 8px; background: #fff; border: 1px solid #ddd; color: #333; text-decoration: none; font-size: 14px; font-weight: 600; transition: all 0.2s ease; }
+        .cat-page-link:hover:not(.disabled):not(.active) { border-color: #05573c; color: #05573c; }
+        .cat-page-link.active { background: #05573c; border-color: #05573c; color: #fff; }
+        .cat-page-link.disabled { opacity: 0.4; pointer-events: none; }
+        .cat-page-info { font-size: 13px; color: #666; margin: 0 10px; }
 
         .toast { position: fixed; bottom: 20px; right: 20px; padding: 15px 25px; border-radius: 8px; color: #fff; font-weight: 600; z-index: 9999; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
         .toast.show { transform: translateY(0); opacity: 1; }
@@ -166,7 +161,6 @@ function pageUrl($pageNum) {
             .product .in-cart-pill { font-size: 12px; padding: 8px 8px; }
             .product .add-to-wishlist-inline,
             .product .add-more-btn { width: 38px; min-width: 38px; height: 38px; font-size: 14px; }
-            .pagination .page-btn { padding: 6px 10px; font-size: 13px; min-width: 32px; }
         }
     </style>
 </head>
@@ -261,53 +255,28 @@ function pageUrl($pageNum) {
                 </div>
 
                 <?php if ($totalPages > 1): ?>
-                    <nav class="pagination" aria-label="Product pages">
-                        <?php if ($page > 1): ?>
-                            <a class="page-btn" href="<?php echo htmlspecialchars(pageUrl($page - 1)); ?>">
-                                <i class="fas fa-chevron-left"></i> Prev
+                    <nav class="cat-pagination" aria-label="Product pages">
+                        <a href="?page=<?php echo max(1, $page - 1); ?>"
+                           class="cat-page-link <?php echo $page <= 1 ? 'disabled' : ''; ?>">
+                            <i class="fas fa-chevron-left"></i> Prev
+                        </a>
+
+                        <?php for ($p = 1; $p <= $totalPages; $p++): ?>
+                            <a href="?page=<?php echo $p; ?>"
+                               class="cat-page-link <?php echo $p === $page ? 'active' : ''; ?>">
+                                <?php echo $p; ?>
                             </a>
-                        <?php else: ?>
-                            <span class="page-btn disabled"><i class="fas fa-chevron-left"></i> Prev</span>
-                        <?php endif; ?>
+                        <?php endfor; ?>
 
-                        <?php
-                        // Show a window of pages around the current page
-                        $window = 2;
-                        $start  = max(1, $page - $window);
-                        $end    = min($totalPages, $page + $window);
+                        <a href="?page=<?php echo min($totalPages, $page + 1); ?>"
+                           class="cat-page-link <?php echo $page >= $totalPages ? 'disabled' : ''; ?>">
+                            Next <i class="fas fa-chevron-right"></i>
+                        </a>
 
-                        if ($start > 1) {
-                            echo '<a class="page-btn" href="' . htmlspecialchars(pageUrl(1)) . '">1</a>';
-                            if ($start > 2) echo '<span class="page-info">&hellip;</span>';
-                        }
-
-                        for ($i = $start; $i <= $end; $i++):
-                            if ($i === $page): ?>
-                                <span class="page-btn active"><?php echo $i; ?></span>
-                            <?php else: ?>
-                                <a class="page-btn" href="<?php echo htmlspecialchars(pageUrl($i)); ?>"><?php echo $i; ?></a>
-                            <?php endif;
-                        endfor;
-
-                        if ($end < $totalPages) {
-                            if ($end < $totalPages - 1) echo '<span class="page-info">&hellip;</span>';
-                            echo '<a class="page-btn" href="' . htmlspecialchars(pageUrl($totalPages)) . '">' . $totalPages . '</a>';
-                        }
-                        ?>
-
-                        <?php if ($page < $totalPages): ?>
-                            <a class="page-btn" href="<?php echo htmlspecialchars(pageUrl($page + 1)); ?>">
-                                Next <i class="fas fa-chevron-right"></i>
-                            </a>
-                        <?php else: ?>
-                            <span class="page-btn disabled">Next <i class="fas fa-chevron-right"></i></span>
-                        <?php endif; ?>
+                        <span class="cat-page-info">
+                            Page <?php echo $page; ?> of <?php echo $totalPages; ?>
+                        </span>
                     </nav>
-
-                    <p style="text-align:center; color:#666; font-size:13px; margin-bottom:20px;">
-                        Showing <?php echo ($skip + 1); ?>–<?php echo min($skip + $perPage, $total); ?>
-                        of <?php echo $total; ?> products
-                    </p>
                 <?php endif; ?>
 
             <?php else: ?>
