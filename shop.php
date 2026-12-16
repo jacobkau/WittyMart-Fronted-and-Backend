@@ -1,8 +1,4 @@
 <?php
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
-error_reporting(E_ALL);
-
 require_once 'includes/config.php';
 
 $search     = trim($_GET['q'] ?? '');
@@ -100,6 +96,14 @@ if ($isLoggedIn) {
         $cartQuantities = [];
     }
 }
+
+function buildPageUrl($page, $search, $filter_cat, $sort) {
+    $params = ['page' => $page];
+    if ($search !== '') $params['q'] = $search;
+    if ($filter_cat !== '') $params['category'] = $filter_cat;
+    if ($sort !== 'newest') $params['sort'] = $sort;
+    return '?' . http_build_query($params);
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -111,7 +115,7 @@ if ($isLoggedIn) {
     <link rel="icon" type="image/png" href="images/logo.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        main { padding-bottom: 40px; }
+        main { padding-bottom: 60px; }
         .product-image-container { position: relative; width: 100%; height: 200px; overflow: hidden; border-radius: 8px; background: #f5f5f5; margin-bottom: 10px; }
         .product-image-container img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.3s ease; }
         .product:hover .product-image-container img { transform: scale(1.05); }
@@ -266,26 +270,20 @@ if ($isLoggedIn) {
                 </div>
 
                 <?php if ($total_pages > 1): ?>
-                    <?php
-                    $baseParams = [];
-                    if ($search !== '') $baseParams['q'] = $search;
-                    if ($filter_cat !== '') $baseParams['category'] = $filter_cat;
-                    if ($sort !== 'newest') $baseParams['sort'] = $sort;
-                    ?>
                     <nav class="pagination" aria-label="Pagination">
-                        <a href="?<?php echo http_build_query(array_merge($baseParams, ['page' => max(1, $page - 1)])); ?>"
+                        <a href="<?php echo htmlspecialchars(buildPageUrl(max(1, $page - 1), $search, $filter_cat, $sort)); ?>"
                            class="page-link <?php echo $page <= 1 ? 'disabled' : ''; ?>">
                             <i class="fas fa-chevron-left"></i>
                         </a>
 
                         <?php for ($p = 1; $p <= $total_pages; $p++): ?>
-                            <a href="?<?php echo http_build_query(array_merge($baseParams, ['page' => $p])); ?>"
+                            <a href="<?php echo htmlspecialchars(buildPageUrl($p, $search, $filter_cat, $sort)); ?>"
                                class="page-link <?php echo $p === $page ? 'active' : ''; ?>">
                                 <?php echo $p; ?>
                             </a>
                         <?php endfor; ?>
 
-                        <a href="?<?php echo http_build_query(array_merge($baseParams, ['page' => min($total_pages, $page + 1)])); ?>"
+                        <a href="<?php echo htmlspecialchars(buildPageUrl(min($total_pages, $page + 1), $search, $filter_cat, $sort)); ?>"
                            class="page-link <?php echo $page >= $total_pages ? 'disabled' : ''; ?>">
                             <i class="fas fa-chevron-right"></i>
                         </a>
