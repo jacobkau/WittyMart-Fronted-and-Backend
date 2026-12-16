@@ -1,77 +1,38 @@
 <?php
 require_once 'includes/config.php';
 
-$DEBUG = true;
-
-function debug($label, $value) {
-    global $DEBUG;
-    if (!$DEBUG) return;
-    echo '<div style="background:#fffbe6;border:1px solid #fc0;padding:6px 10px;margin:2px 0;font:12px/1.4 monospace;color:#333;position:relative;z-index:99999">'
-       . '<strong>' . htmlspecialchars($label) . ':</strong> '
-       . htmlspecialchars(is_scalar($value) ? (string)$value : print_r($value, true))
-       . '</div>';
-}
-
-function debugError($label, $value) {
-    global $DEBUG;
-    if (!$DEBUG) return;
-    echo '<div style="background:#ffe6e6;border:1px solid #d00;padding:6px 10px;margin:2px 0;font:12px/1.4 monospace;color:#900;position:relative;z-index:99999">'
-       . '<strong>❌ ' . htmlspecialchars($label) . ':</strong> '
-       . htmlspecialchars(is_scalar($value) ? (string)$value : print_r($value, true))
-       . '</div>';
-}
-
-debug('STEP 1: config loaded', 'OK');
-debug('db isset', isset($db) ? 'YES (' . get_class($db) . ')' : 'NO');
-
 $isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
-debug('isLoggedIn', $isLoggedIn ? 'YES' : 'NO');
 
-$perPage = 12;
-$page    = max(1, intval($_GET['page'] ?? 1));
-$skip    = ($page - 1) * $perPage;
-
-debug('STEP 2: pagination inputs', "perPage=$perPage, page=$page, skip=$skip, GET_page=" . var_export($_GET['page'] ?? null, true));
+$shopPerPage = 12;
+$shopPage    = max(1, intval($_GET['page'] ?? 1));
+$shopSkip    = ($shopPage - 1) * $shopPerPage;
 
 $products   = [];
 $total      = 0;
 $totalPages = 1;
 
 try {
-    debug('STEP 3: selecting products collection', '...');
     $productsColl = $db->selectCollection('products');
-    debug('collection class', get_class($productsColl));
-    debug('has countDocuments', method_exists($productsColl, 'countDocuments') ? 'YES' : 'NO');
-    debug('has count', method_exists($productsColl, 'count') ? 'YES' : 'NO');
-
     $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
 
-    debug('STEP 4: running countDocuments', '...');
     $total      = (int)$productsColl->countDocuments($filter);
-    $totalPages = max(1, (int)ceil($total / $perPage));
+    $totalPages = max(1, (int)ceil($total / $shopPerPage));
 
-    debug('total', $total);
-    debug('totalPages', $totalPages);
-
-    if ($page > $totalPages) {
-        $page = $totalPages;
-        $skip = ($page - 1) * $perPage;
-        debug('page adjusted', "page=$page, skip=$skip");
+    if ($shopPage > $totalPages) {
+        $shopPage = $totalPages;
+        $shopSkip = ($shopPage - 1) * $shopPerPage;
     }
 
-    debug('STEP 5: running find()', "skip=$skip, limit=$perPage");
     $cursor = $productsColl->find($filter, [
         'sort'  => ['created_at' => -1],
-        'skip'  => $skip,
-        'limit' => $perPage,
+        'skip'  => $shopSkip,
+        'limit' => $shopPerPage,
     ]);
 
     $catNames = [];
     $catsColl = $db->selectCollection('categories');
-    $rowCount = 0;
 
     foreach ($cursor as $p) {
-        $rowCount++;
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
 
@@ -93,24 +54,14 @@ try {
         $arr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
         $products[] = $arr;
     }
-
-    debug('STEP 6: cursor rows processed', $rowCount);
-    debug('products array count', count($products));
-
-    if ($rowCount === 0) {
-        debugError('CURSOR RETURNED 0 ROWS', "total says $total but find() returned nothing. Check skip=$skip, limit=$perPage, filter=" . print_r($filter, true));
-    }
-
 } catch (Throwable $e) {
-    debugError('PRODUCTS EXCEPTION', $e->getMessage() . "\n" . $e->getTraceAsString());
     error_log('Get products error: ' . $e->getMessage());
     $products   = [];
     $total      = 0;
     $totalPages = 1;
-    $page       = 1;
+    $shopPage   = 1;
+    $shopSkip   = 0;
 }
-
-debug('STEP 7: after try/catch', "total=$total, totalPages=$totalPages, page=$page, products=" . count($products));
 
 $wishlistIds = [];
 if ($isLoggedIn) {
@@ -124,7 +75,6 @@ if ($isLoggedIn) {
         $wishlistIds = [];
     }
 }
-debug('wishlistIds count', count($wishlistIds));
 
 $cartQuantities = [];
 if ($isLoggedIn) {
@@ -139,12 +89,6 @@ if ($isLoggedIn) {
         $cartQuantities = [];
     }
 }
-debug('cartQuantities count', count($cartQuantities));
-
-debug('SCRIPT_NAME', $_SERVER['SCRIPT_NAME'] ?? '');
-debug('REQUEST_URI', $_SERVER['REQUEST_URI'] ?? '');
-debug('__FILE__', __FILE__);
-debug('would show pagination', ($totalPages > 1) ? 'YES' : 'NO');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -218,6 +162,8 @@ debug('would show pagination', ($totalPages > 1) ? 'YES' : 'NO');
             .product .in-cart-pill { font-size: 12px; padding: 8px 8px; }
             .product .add-to-wishlist-inline,
             .product .add-more-btn { width: 38px; min-width: 38px; height: 38px; font-size: 14px; }
+            .cat-pagination { gap: 6px; }
+            .cat-page-link { min-width: 34px; height: 34px; padding: 0 10px; font-size: 13px; }
         }
     </style>
 </head>
@@ -230,12 +176,6 @@ debug('would show pagination', ($totalPages > 1) ? 'YES' : 'NO');
     <main>
         <section class="products-section">
             <h2>Our <span>Smart Picks</span></h2>
-
-            <?php debug('RENDERING: products count', count($products)); ?>
-            <?php debug('RENDERING: total', $total); ?>
-            <?php debug('RENDERING: totalPages', $totalPages); ?>
-            <?php debug('RENDERING: page', $page); ?>
-            <?php debug('RENDERING: condition totalPages > 1', ($totalPages > 1) ? 'TRUE → nav will render' : 'FALSE → nav will NOT render'); ?>
 
             <?php if (!empty($products)): ?>
                 <div class="products-grid">
@@ -319,31 +259,27 @@ debug('would show pagination', ($totalPages > 1) ? 'YES' : 'NO');
 
                 <?php if ($totalPages > 1): ?>
                     <nav class="cat-pagination" aria-label="Product pages">
-                        <a href="?page=<?php echo max(1, $page - 1); ?>"
-                           class="cat-page-link <?php echo $page <= 1 ? 'disabled' : ''; ?>">
+                        <a href="?page=<?php echo max(1, $shopPage - 1); ?>"
+                           class="cat-page-link <?php echo $shopPage <= 1 ? 'disabled' : ''; ?>">
                             <i class="fas fa-chevron-left"></i> Prev
                         </a>
 
                         <?php for ($p = 1; $p <= $totalPages; $p++): ?>
                             <a href="?page=<?php echo $p; ?>"
-                               class="cat-page-link <?php echo $p === $page ? 'active' : ''; ?>">
+                               class="cat-page-link <?php echo $p === $shopPage ? 'active' : ''; ?>">
                                 <?php echo $p; ?>
                             </a>
                         <?php endfor; ?>
 
-                        <a href="?page=<?php echo min($totalPages, $page + 1); ?>"
-                           class="cat-page-link <?php echo $page >= $totalPages ? 'disabled' : ''; ?>">
+                        <a href="?page=<?php echo min($totalPages, $shopPage + 1); ?>"
+                           class="cat-page-link <?php echo $shopPage >= $totalPages ? 'disabled' : ''; ?>">
                             Next <i class="fas fa-chevron-right"></i>
                         </a>
 
                         <span class="cat-page-info">
-                            Page <?php echo $page; ?> of <?php echo $totalPages; ?>
+                            Page <?php echo $shopPage; ?> of <?php echo $totalPages; ?>
                         </span>
                     </nav>
-                <?php else: ?>
-                    <div style="background:#ffe6e6;border:1px solid #d00;padding:10px;margin:20px 0;font:13px monospace;color:#900">
-                        ❌ PAGINATION NOT RENDERED: totalPages=<?php echo $totalPages; ?> (need &gt; 1). total=<?php echo $total; ?>, perPage=<?php echo $perPage; ?>.
-                    </div>
                 <?php endif; ?>
 
             <?php else: ?>
@@ -356,11 +292,7 @@ debug('would show pagination', ($totalPages > 1) ? 'YES' : 'NO');
         </section>
     </main>
 
-    <?php
-    debug('STEP 8: about to include footer', 'total=' . $total . ', totalPages=' . $totalPages . ', page=' . $page);
-    include "footer.php";
-    debug('STEP 9: footer included', 'OK');
-    ?>
+    <?php include "footer.php"; ?>
 
     <script>
         var isLoggedIn = <?php echo $isLoggedIn ? 'true' : 'false'; ?>;
