@@ -1,12 +1,12 @@
 <?php
 require_once 'includes/config.php';
 
-$search    = trim($_GET['q'] ?? '');
+$search     = trim($_GET['q'] ?? '');
 $filter_cat = trim($_GET['category'] ?? '');
-$sort      = $_GET['sort'] ?? 'newest';
-$page      = max(1, intval($_GET['page'] ?? 1));
-$per_page  = 12;
-$offset    = ($page - 1) * $per_page;
+$sort       = $_GET['sort'] ?? 'newest';
+$page       = max(1, intval($_GET['page'] ?? 1));
+$per_page   = 12;
+$offset     = ($page - 1) * $per_page;
 
 $and = [['$or' => [['status' => 'active'], ['status' => null]]]];
 
@@ -33,9 +33,9 @@ switch ($sort) {
     default:           $sortSpec = ['created_at' => -1]; break;
 }
 
-$productsColl = $db->selectCollection('products');
+$productsColl   = $db->selectCollection('products');
 $total_products = $productsColl->countDocuments($filter);
-$total_pages = max(1, (int)ceil($total_products / $per_page));
+$total_pages    = max(1, (int)ceil($total_products / $per_page));
 if ($page > $total_pages) { $page = $total_pages; $offset = ($page - 1) * $per_page; }
 
 $catNames = [];
@@ -107,6 +107,7 @@ if ($isLoggedIn) {
     <link rel="icon" type="image/png" href="images/logo.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
+        main { padding-bottom: 40px; }
         .product-image-container { position: relative; width: 100%; height: 200px; overflow: hidden; border-radius: 8px; background: #f5f5f5; margin-bottom: 10px; }
         .product-image-container img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.3s ease; }
         .product:hover .product-image-container img { transform: scale(1.05); }
@@ -153,7 +154,7 @@ if ($isLoggedIn) {
         .toast.success { background: #28a745; }
         .toast.error   { background: #dc3545; }
         .toast.info    { background: #17a2b8; }
-        .pagination { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 25px 0; flex-wrap: wrap; }
+        .pagination { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 25px 0 40px; flex-wrap: wrap; }
         .page-link { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 38px; padding: 0 12px; border-radius: 8px; background: #fff; border: 1px solid #ddd; color: #333; text-decoration: none; font-size: 14px; font-weight: 600; transition: all 0.2s ease; }
         .page-link:hover:not(.disabled):not(.active) { border-color: #05573c; color: #05573c; }
         .page-link.active { background: #05573c; border-color: #05573c; color: #fff; }
@@ -288,6 +289,7 @@ if ($isLoggedIn) {
                         <span class="page-info">Page <?php echo $page; ?> of <?php echo $total_pages; ?></span>
                     </nav>
                 <?php endif; ?>
+
             <?php else: ?>
                 <div class="no-products">
                     <i class="fas fa-box-open"></i>
