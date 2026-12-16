@@ -1,48 +1,48 @@
 <?php
 require_once 'includes/config.php';
 
-$page     = max(1, (int)($_GET['page'] ?? 1));
-$per_page = 12;
-$offset   = ($page - 1) * $per_page;
+$perPage = 12;
+$page    = max(1, intval($_GET['page'] ?? 1));
+$skip    = ($page - 1) * $perPage;
 
-$products       = [];
-$total_products = 0;
-$total_pages    = 1;
+$products   = [];
+$total      = 0;
+$totalPages = 1;
+
+$filter = ['$or' => [['status' => 'active'], ['status' => null]]];
 
 try {
     $productsColl = $db->selectCollection('products');
-    $catsColl     = $db->selectCollection('categories');
 
-    $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
-
-    $total_products = $productsColl->countDocuments($filter);
-    $total_pages    = max(1, (int)ceil($total_products / $per_page));
-    if ($page > $total_pages) {
-        $page   = $total_pages;
-        $offset = ($page - 1) * $per_page;
+    $total      = (int)$productsColl->countDocuments($filter);
+    $totalPages = max(1, (int)ceil($total / $perPage));
+    if ($page > $totalPages) {
+        $page = $totalPages;
+        $skip = ($page - 1) * $perPage;
     }
 
     $cursor = $productsColl->find($filter, [
         'sort'  => ['created_at' => -1],
-        'skip'  => $offset,
-        'limit' => $per_page,
+        'skip'  => $skip,
+        'limit' => $perPage,
     ]);
 
     $catNames = [];
+    $catsColl = $db->selectCollection('categories');
+
     foreach ($cursor as $p) {
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
-        $arr['price'] = $arr['price'] instanceof MongoDB\BSON\Decimal128
-            ? (float)$arr['price']->__toString()
-            : (float)($arr['price'] ?? 0);
+        if ($arr['price'] instanceof MongoDB\BSON\Decimal128) {
+            $arr['price'] = (float)$arr['price']->__toString();
+        } else {
+            $arr['price'] = (float)($arr['price'] ?? 0);
+        }
 
         $cid = (string)($p['category_id'] ?? '');
         if ($cid !== '' && !isset($catNames[$cid])) {
             try {
-                $cat = $catsColl->findOne(['id' => (int)$cid]);
-                if (!$cat) {
-                    $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
-                }
+                $cat = $catsColl->findOne(['_id' => new MongoDB\BSON\ObjectId($cid)]);
                 $catNames[$cid] = $cat['name'] ?? 'Uncategorized';
             } catch (Exception $e) {
                 $catNames[$cid] = 'Uncategorized';
@@ -53,6 +53,10 @@ try {
     }
 } catch (Exception $e) {
     error_log('Get products error: ' . $e->getMessage());
+    $products   = [];
+    $total      = 0;
+    $totalPages = 1;
+    $page       = 1;
 }
 
 $isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
@@ -66,6 +70,7 @@ if ($isLoggedIn) {
         }
     } catch (Exception $e) {
         error_log('Get wishlist error: ' . $e->getMessage());
+        $wishlistIds = [];
     }
 }
 
@@ -79,16 +84,14 @@ if ($isLoggedIn) {
         }
     } catch (Exception $e) {
         error_log('Get cart quantities error: ' . $e->getMessage());
+        $cartQuantities = [];
     }
 }
 
-function buildShopQuery($overrides = []) {
+function pageUrl($pageNum) {
     $params = $_GET;
-    foreach ($overrides as $k => $v) {
-        if ($v === null || $v === '') unset($params[$k]);
-        else $params[$k] = $v;
-    }
-    return http_build_query($params);
+    $params['page'] = $pageNum;
+    return '?' . http_build_query($params);
 }
 ?>
 <!DOCTYPE html>
@@ -97,7 +100,6 @@ function buildShopQuery($overrides = []) {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Shop - WittyMart</title>
-    <link rel="stylesheet" href="style.css">
     <link rel="icon" type="image/png" href="images/logo.png">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
@@ -142,12 +144,15 @@ function buildShopQuery($overrides = []) {
         .no-products { text-align: center; padding: 60px 20px; color: #888; }
         .no-products i { font-size: 60px; display: block; margin-bottom: 20px; opacity: 0.3; }
         .no-products h3 { font-size: 24px; margin-bottom: 10px; color: #555; }
-        .pagination { display: flex; justify-content: center; align-items: center; gap: 4px; flex-wrap: wrap; margin: 30px 0 20px; }
-        .page-link { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 38px; padding: 0 10px; border-radius: 8px; background: #fff; border: 1px solid #e0e0e0; color: #555; text-decoration: none; font-size: 14px; font-weight: 600; transition: all .15s ease; }
-        .page-link:hover { background: #e8f5f0; border-color: #05573c; color: #05573c; }
-        .page-link.active { background: #05573c; border-color: #05573c; color: #fff; }
-        .page-link.disabled { opacity: .4; pointer-events: none; }
-        .page-ellipsis { display: inline-flex; align-items: center; justify-content: center; min-width: 38px; height: 38px; color: #999; font-weight: 600; }
+
+        /* Pagination */
+        .pagination { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 30px 0 10px; flex-wrap: wrap; }
+        .pagination .page-btn { padding: 8px 14px; border-radius: 6px; background: #fff; border: 1px solid #ddd; color: #05573c; text-decoration: none; font-weight: 600; font-size: 14px; transition: all 0.2s ease; min-width: 38px; text-align: center; }
+        .pagination .page-btn:hover { background: #e8f5f0; border-color: #05573c; }
+        .pagination .page-btn.active { background: #05573c; color: #fff; border-color: #05573c; cursor: default; }
+        .pagination .page-btn.disabled { color: #bbb; border-color: #eee; pointer-events: none; background: #fafafa; }
+        .pagination .page-info { font-size: 13px; color: #666; margin: 0 8px; }
+
         .toast { position: fixed; bottom: 20px; right: 20px; padding: 15px 25px; border-radius: 8px; color: #fff; font-weight: 600; z-index: 9999; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
         .toast.show { transform: translateY(0); opacity: 1; }
         .toast.success { background: #28a745; }
@@ -161,6 +166,7 @@ function buildShopQuery($overrides = []) {
             .product .in-cart-pill { font-size: 12px; padding: 8px 8px; }
             .product .add-to-wishlist-inline,
             .product .add-more-btn { width: 38px; min-width: 38px; height: 38px; font-size: 14px; }
+            .pagination .page-btn { padding: 6px 10px; font-size: 13px; min-width: 32px; }
         }
     </style>
 </head>
@@ -254,43 +260,56 @@ function buildShopQuery($overrides = []) {
                     <?php endforeach; ?>
                 </div>
 
-                <?php if ($total_pages > 1): ?>
-                    <div class="pagination">
-                        <?php $prev_disabled = $page <= 1; ?>
-                        <a href="<?php echo $prev_disabled ? '#' : '?' . buildShopQuery(['page' => $page - 1]); ?>"
-                           class="page-link <?php echo $prev_disabled ? 'disabled' : ''; ?>">
-                            <i class="fas fa-chevron-left"></i>
-                        </a>
+                <?php if ($totalPages > 1): ?>
+                    <nav class="pagination" aria-label="Product pages">
+                        <?php if ($page > 1): ?>
+                            <a class="page-btn" href="<?php echo htmlspecialchars(pageUrl($page - 1)); ?>">
+                                <i class="fas fa-chevron-left"></i> Prev
+                            </a>
+                        <?php else: ?>
+                            <span class="page-btn disabled"><i class="fas fa-chevron-left"></i> Prev</span>
+                        <?php endif; ?>
 
                         <?php
-                        $range = 2;
-                        $start = max(1, $page - $range);
-                        $end   = min($total_pages, $page + $range);
+                        // Show a window of pages around the current page
+                        $window = 2;
+                        $start  = max(1, $page - $window);
+                        $end    = min($totalPages, $page + $window);
 
                         if ($start > 1) {
-                            echo '<a href="?' . buildShopQuery(['page' => 1]) . '" class="page-link">1</a>';
-                            if ($start > 2) echo '<span class="page-ellipsis">…</span>';
+                            echo '<a class="page-btn" href="' . htmlspecialchars(pageUrl(1)) . '">1</a>';
+                            if ($start > 2) echo '<span class="page-info">&hellip;</span>';
                         }
 
-                        for ($i = $start; $i <= $end; $i++) {
-                            $active = $i === $page;
-                            echo '<a href="' . ($active ? '#' : '?' . buildShopQuery(['page' => $i])) . '" '
-                               . 'class="page-link ' . ($active ? 'active' : '') . '">' . $i . '</a>';
-                        }
+                        for ($i = $start; $i <= $end; $i++):
+                            if ($i === $page): ?>
+                                <span class="page-btn active"><?php echo $i; ?></span>
+                            <?php else: ?>
+                                <a class="page-btn" href="<?php echo htmlspecialchars(pageUrl($i)); ?>"><?php echo $i; ?></a>
+                            <?php endif;
+                        endfor;
 
-                        if ($end < $total_pages) {
-                            if ($end < $total_pages - 1) echo '<span class="page-ellipsis">…</span>';
-                            echo '<a href="?' . buildShopQuery(['page' => $total_pages]) . '" class="page-link">' . $total_pages . '</a>';
+                        if ($end < $totalPages) {
+                            if ($end < $totalPages - 1) echo '<span class="page-info">&hellip;</span>';
+                            echo '<a class="page-btn" href="' . htmlspecialchars(pageUrl($totalPages)) . '">' . $totalPages . '</a>';
                         }
-
-                        $next_disabled = $page >= $total_pages;
                         ?>
-                        <a href="<?php echo $next_disabled ? '#' : '?' . buildShopQuery(['page' => $page + 1]); ?>"
-                           class="page-link <?php echo $next_disabled ? 'disabled' : ''; ?>">
-                            <i class="fas fa-chevron-right"></i>
-                        </a>
-                    </div>
+
+                        <?php if ($page < $totalPages): ?>
+                            <a class="page-btn" href="<?php echo htmlspecialchars(pageUrl($page + 1)); ?>">
+                                Next <i class="fas fa-chevron-right"></i>
+                            </a>
+                        <?php else: ?>
+                            <span class="page-btn disabled">Next <i class="fas fa-chevron-right"></i></span>
+                        <?php endif; ?>
+                    </nav>
+
+                    <p style="text-align:center; color:#666; font-size:13px; margin-bottom:20px;">
+                        Showing <?php echo ($skip + 1); ?>–<?php echo min($skip + $perPage, $total); ?>
+                        of <?php echo $total; ?> products
+                    </p>
                 <?php endif; ?>
+
             <?php else: ?>
                 <div class="no-products">
                     <i class="fas fa-box-open"></i>
