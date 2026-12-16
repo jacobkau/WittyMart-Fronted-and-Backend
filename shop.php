@@ -1,64 +1,65 @@
 <?php
 require_once 'includes/config.php';
 
-// ===== DEBUG BLOCK — REMOVE AFTER DIAGNOSIS =====
-echo '<pre style="background:#111;color:#0f0;padding:15px;font-size:13px;z-index:99999;position:relative;white-space:pre-wrap">';
-echo "=== SHOP.PHP DEBUG ===\n";
-echo "db isset: " . (isset($db) ? 'YES' : 'NO') . "\n";
-if (isset($db)) {
-    echo "db class: " . get_class($db) . "\n";
-    try {
-        $c = $db->selectCollection('products');
-        echo "collection class: " . get_class($c) . "\n";
-        echo "has countDocuments: " . (method_exists($c, 'countDocuments') ? 'YES' : 'NO') . "\n";
-        echo "has count: " . (method_exists($c, 'count') ? 'YES' : 'NO') . "\n";
-        $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
-        if (method_exists($c, 'countDocuments')) {
-            $n = $c->countDocuments($filter);
-            echo "countDocuments result: " . var_export($n, true) . "\n";
-        } elseif (method_exists($c, 'count')) {
-            $n = $c->count($filter);
-            echo "count result: " . var_export($n, true) . "\n";
-        } else {
-            echo "NO COUNT METHOD AVAILABLE\n";
-        }
-    } catch (Throwable $e) {
-        echo "DB ERROR: " . $e->getMessage() . "\n";
-        echo "TRACE: " . $e->getTraceAsString() . "\n";
-    }
+$DEBUG = true;
+
+function debug($label, $value) {
+    global $DEBUG;
+    if (!$DEBUG) return;
+    echo '<div style="background:#fffbe6;border:1px solid #fc0;padding:6px 10px;margin:2px 0;font:12px/1.4 monospace;color:#333;position:relative;z-index:99999">'
+       . '<strong>' . htmlspecialchars($label) . ':</strong> '
+       . htmlspecialchars(is_scalar($value) ? (string)$value : print_r($value, true))
+       . '</div>';
 }
-echo "GET page: " . var_export($_GET['page'] ?? null, true) . "\n";
-echo "GET cat_page: " . var_export($_GET['cat_page'] ?? null, true) . "\n";
-echo "SCRIPT_NAME: " . ($_SERVER['SCRIPT_NAME'] ?? '') . "\n";
-echo "REQUEST_URI: " . ($_SERVER['REQUEST_URI'] ?? '') . "\n";
-echo '</pre>';
-// ===== END DEBUG BLOCK =====
 
+function debugError($label, $value) {
+    global $DEBUG;
+    if (!$DEBUG) return;
+    echo '<div style="background:#ffe6e6;border:1px solid #d00;padding:6px 10px;margin:2px 0;font:12px/1.4 monospace;color:#900;position:relative;z-index:99999">'
+       . '<strong>❌ ' . htmlspecialchars($label) . ':</strong> '
+       . htmlspecialchars(is_scalar($value) ? (string)$value : print_r($value, true))
+       . '</div>';
+}
 
-
+debug('STEP 1: config loaded', 'OK');
+debug('db isset', isset($db) ? 'YES (' . get_class($db) . ')' : 'NO');
 
 $isLoggedIn = isset($_SESSION['user_id']) && !empty($_SESSION['user_id']);
+debug('isLoggedIn', $isLoggedIn ? 'YES' : 'NO');
 
 $perPage = 12;
 $page    = max(1, intval($_GET['page'] ?? 1));
 $skip    = ($page - 1) * $perPage;
+
+debug('STEP 2: pagination inputs', "perPage=$perPage, page=$page, skip=$skip, GET_page=" . var_export($_GET['page'] ?? null, true));
 
 $products   = [];
 $total      = 0;
 $totalPages = 1;
 
 try {
+    debug('STEP 3: selecting products collection', '...');
     $productsColl = $db->selectCollection('products');
+    debug('collection class', get_class($productsColl));
+    debug('has countDocuments', method_exists($productsColl, 'countDocuments') ? 'YES' : 'NO');
+    debug('has count', method_exists($productsColl, 'count') ? 'YES' : 'NO');
+
     $filter = ['$or' => [['status' => 'active'], ['status' => null]]];
 
-    $total      = (int)$productsColl->count($filter);
+    debug('STEP 4: running countDocuments', '...');
+    $total      = (int)$productsColl->countDocuments($filter);
     $totalPages = max(1, (int)ceil($total / $perPage));
+
+    debug('total', $total);
+    debug('totalPages', $totalPages);
 
     if ($page > $totalPages) {
         $page = $totalPages;
         $skip = ($page - 1) * $perPage;
+        debug('page adjusted', "page=$page, skip=$skip");
     }
 
+    debug('STEP 5: running find()', "skip=$skip, limit=$perPage");
     $cursor = $productsColl->find($filter, [
         'sort'  => ['created_at' => -1],
         'skip'  => $skip,
@@ -67,8 +68,10 @@ try {
 
     $catNames = [];
     $catsColl = $db->selectCollection('categories');
+    $rowCount = 0;
 
     foreach ($cursor as $p) {
+        $rowCount++;
         $arr = (array)$p;
         $arr['id'] = (string)$p['_id'];
 
@@ -90,13 +93,24 @@ try {
         $arr['category_name'] = $catNames[$cid] ?? 'Uncategorized';
         $products[] = $arr;
     }
-} catch (Exception $e) {
+
+    debug('STEP 6: cursor rows processed', $rowCount);
+    debug('products array count', count($products));
+
+    if ($rowCount === 0) {
+        debugError('CURSOR RETURNED 0 ROWS', "total says $total but find() returned nothing. Check skip=$skip, limit=$perPage, filter=" . print_r($filter, true));
+    }
+
+} catch (Throwable $e) {
+    debugError('PRODUCTS EXCEPTION', $e->getMessage() . "\n" . $e->getTraceAsString());
     error_log('Get products error: ' . $e->getMessage());
     $products   = [];
     $total      = 0;
     $totalPages = 1;
     $page       = 1;
 }
+
+debug('STEP 7: after try/catch', "total=$total, totalPages=$totalPages, page=$page, products=" . count($products));
 
 $wishlistIds = [];
 if ($isLoggedIn) {
@@ -110,6 +124,7 @@ if ($isLoggedIn) {
         $wishlistIds = [];
     }
 }
+debug('wishlistIds count', count($wishlistIds));
 
 $cartQuantities = [];
 if ($isLoggedIn) {
@@ -124,6 +139,12 @@ if ($isLoggedIn) {
         $cartQuantities = [];
     }
 }
+debug('cartQuantities count', count($cartQuantities));
+
+debug('SCRIPT_NAME', $_SERVER['SCRIPT_NAME'] ?? '');
+debug('REQUEST_URI', $_SERVER['REQUEST_URI'] ?? '');
+debug('__FILE__', __FILE__);
+debug('would show pagination', ($totalPages > 1) ? 'YES' : 'NO');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -209,6 +230,12 @@ if ($isLoggedIn) {
     <main>
         <section class="products-section">
             <h2>Our <span>Smart Picks</span></h2>
+
+            <?php debug('RENDERING: products count', count($products)); ?>
+            <?php debug('RENDERING: total', $total); ?>
+            <?php debug('RENDERING: totalPages', $totalPages); ?>
+            <?php debug('RENDERING: page', $page); ?>
+            <?php debug('RENDERING: condition totalPages > 1', ($totalPages > 1) ? 'TRUE → nav will render' : 'FALSE → nav will NOT render'); ?>
 
             <?php if (!empty($products)): ?>
                 <div class="products-grid">
@@ -313,6 +340,10 @@ if ($isLoggedIn) {
                             Page <?php echo $page; ?> of <?php echo $totalPages; ?>
                         </span>
                     </nav>
+                <?php else: ?>
+                    <div style="background:#ffe6e6;border:1px solid #d00;padding:10px;margin:20px 0;font:13px monospace;color:#900">
+                        ❌ PAGINATION NOT RENDERED: totalPages=<?php echo $totalPages; ?> (need &gt; 1). total=<?php echo $total; ?>, perPage=<?php echo $perPage; ?>.
+                    </div>
                 <?php endif; ?>
 
             <?php else: ?>
@@ -324,18 +355,12 @@ if ($isLoggedIn) {
             <?php endif; ?>
         </section>
     </main>
-<?php
-echo '<pre style="background:#111;color:#0f0;padding:15px;font-size:13px;z-index:99999;position:relative;white-space:pre-wrap">';
-echo "=== BEFORE FOOTER ===\n";
-echo "\$total      = " . var_export($total ?? 'UNDEFINED', true) . "\n";
-echo "\$totalPages = " . var_export($totalPages ?? 'UNDEFINED', true) . "\n";
-echo "\$page       = " . var_export($page ?? 'UNDEFINED', true) . "\n";
-echo "\$perPage    = " . var_export($perPage ?? 'UNDEFINED', true) . "\n";
-echo "products count = " . count($products ?? []) . "\n";
-echo "would show nav = " . ((($totalPages ?? 1) > 1) ? 'YES' : 'NO') . "\n";
-echo '</pre>';
-?>
-    <?php include "footer.php"; ?>
+
+    <?php
+    debug('STEP 8: about to include footer', 'total=' . $total . ', totalPages=' . $totalPages . ', page=' . $page);
+    include "footer.php";
+    debug('STEP 9: footer included', 'OK');
+    ?>
 
     <script>
         var isLoggedIn = <?php echo $isLoggedIn ? 'true' : 'false'; ?>;
