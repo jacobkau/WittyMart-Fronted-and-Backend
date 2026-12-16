@@ -201,8 +201,12 @@ $orderTotalFmt  = $order ? number_format((float)($order['total'] ?? 0), 0) : '0'
 $deliveryRecipient = htmlspecialchars($order['delivery_recipient'] ?? ($user['name'] ?? ''), ENT_QUOTES);
 $deliveryAddress   = htmlspecialchars($order['shipping_address'] ?? '', ENT_QUOTES);
 $deliveryPhone     = htmlspecialchars($order['delivery_phone'] ?? '', ENT_QUOTES);
-$toNameHtml        = htmlspecialchars($user['name'] ?? 'Customer', ENT_QUOTES);
-$toEmailHtml       = htmlspecialchars($user['email'] ?? '', ENT_QUOTES);
+
+$recipientEmail = $user['email'] ?? ($_SESSION['user_email'] ?? '');
+$recipientName  = $user['name']  ?? ($_SESSION['user_name']  ?? 'Customer');
+
+$toNameHtml        = htmlspecialchars($recipientName, ENT_QUOTES);
+$toEmailHtml       = htmlspecialchars($recipientEmail, ENT_QUOTES);
 $orderNumberHtml   = htmlspecialchars($order_number, ENT_QUOTES);
 $orderDateHtml     = htmlspecialchars($orderDate, ENT_QUOTES);
 $paymentTitleHtml  = htmlspecialchars($paymentTitle, ENT_QUOTES);
@@ -276,7 +280,7 @@ $emailBodyFull = '<div style="font-family: system-ui, -apple-system, \'Segoe UI\
 
 $emailSendStatus = 'skipped';
 
-if ($order && !empty($user['email'])) {
+if ($order && !empty($recipientEmail)) {
     $emailSessionKey = 'email_sent_' . (string)$order['_id'];
 
     if (!empty($_SESSION[$emailSessionKey])) {
@@ -287,20 +291,23 @@ if ($order && !empty($user['email'])) {
 
             $mailer = new EmailJsMailer();
             $sent = $mailer->send([
-                'to_name'      => $user['name'] ?? 'Customer',
-                'to_email'     => $user['email'],
+                'to_name'      => $recipientName,
+                'to_email'     => $recipientEmail,
+                'email'        => $recipientEmail,
+                'name'         => $recipientName,
                 'order_number' => $order_number,
                 'subject'      => 'Your WittyMart Order #' . $order_number . ' is confirmed',
                 'body'         => $emailBodyFull,
+                'message'      => $emailBodyFull,
             ]);
 
             if ($sent) {
                 $_SESSION[$emailSessionKey] = true;
                 $emailSendStatus = 'sent';
-                error_log("Confirmation email sent server-side for order #{$order_number}");
+                error_log("Confirmation email sent server-side for order #{$order_number} to {$recipientEmail}");
             } else {
                 $emailSendStatus = 'failed';
-                error_log("Confirmation email FAILED server-side for order #{$order_number}");
+                error_log("Confirmation email FAILED server-side for order #{$order_number} to {$recipientEmail}");
             }
         } catch (Throwable $e) {
             $emailSendStatus = 'failed';
@@ -521,13 +528,13 @@ $page_title = 'Order Confirmed';
 
             <div class="email-status" id="emailStatus">
                 <?php if ($emailSendStatus === 'sent'): ?>
-                    <i class="fas fa-check-circle ok"></i> Confirmation email sent to <?php echo htmlspecialchars($user['email'] ?? ''); ?>
+                    <i class="fas fa-check-circle ok"></i> Confirmation email sent to <?php echo htmlspecialchars($recipientEmail ?? ''); ?>
                 <?php elseif ($emailSendStatus === 'already'): ?>
-                    <i class="fas fa-check-circle ok"></i> Confirmation email already sent to <?php echo htmlspecialchars($user['email'] ?? ''); ?>
+                    <i class="fas fa-check-circle ok"></i> Confirmation email already sent to <?php echo htmlspecialchars($recipientEmail ?? ''); ?>
                 <?php elseif ($emailSendStatus === 'failed'): ?>
                     <i class="fas fa-exclamation-triangle err"></i> Could not send email confirmation (order still saved).
                 <?php else: ?>
-                    <?php if (empty($user['email'])): ?>
+                    <?php if (empty($recipientEmail)): ?>
                         <i class="fas fa-info-circle"></i> No email on file — confirmation email skipped.
                     <?php endif; ?>
                 <?php endif; ?>
